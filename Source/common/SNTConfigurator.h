@@ -1,11 +1,11 @@
 /// Copyright 2015-2022 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,8 +17,10 @@
 
 #import "Source/common/SNTCommonEnums.h"
 
+@class SNTCELFallbackRule;
 @class SNTExportConfiguration;
 @class SNTModeTransition;
+@class SNTSyncNetworkExtensionSettings;
 @class SNTRule;
 
 ///
@@ -75,7 +77,7 @@
 ///  </array>
 ///
 ///
-@property(nullable, readonly, nonatomic) NSArray<NSDictionary *> *staticRules;
+@property(nullable, readonly, nonatomic) NSArray<NSDictionary*>* staticRules;
 
 ///
 ///  The regex of allowed paths. Regexes are specified in ICU format.
@@ -84,12 +86,12 @@
 ///  pointless as a path only ever has a single line.
 ///  If the regex doesn't begin with ^ to match from the beginning of the line, it will be added.
 ///
-@property(nullable, readonly, nonatomic) NSRegularExpression *allowedPathRegex;
+@property(nullable, readonly, nonatomic) NSRegularExpression* allowedPathRegex;
 
 ///
 ///  Set the regex of allowed paths as received from a sync server.
 ///
-- (void)setSyncServerAllowedPathRegex:(nonnull NSRegularExpression *)re;
+- (void)setSyncServerAllowedPathRegex:(nonnull NSRegularExpression*)re;
 
 ///
 ///  The regex of blocked paths. Regexes are specified in ICU format.
@@ -98,12 +100,12 @@
 ///  pointless as a path only ever has a single line.
 ///  If the regex doesn't begin with ^ to match from the beginning of the line, it will be added.
 ///
-@property(nullable, readonly, nonatomic) NSRegularExpression *blockedPathRegex;
+@property(nullable, readonly, nonatomic) NSRegularExpression* blockedPathRegex;
 
 ///
 ///  Set the regex of blocked paths as received from a sync server.
 ///
-- (void)setSyncServerBlockedPathRegex:(nonnull NSRegularExpression *)re;
+- (void)setSyncServerBlockedPathRegex:(nonnull NSRegularExpression*)re;
 
 ///
 ///  The regex of paths to log file changes for. Regexes are specified in ICU format.
@@ -112,7 +114,7 @@
 ///  pointless as a path only ever has a single line.
 ///  If the regex doesn't begin with ^ to match from the beginning of the line, it will be added.
 ///
-@property(nullable, readonly, nonatomic) NSRegularExpression *fileChangesRegex;
+@property(nullable, readonly, nonatomic) NSRegularExpression* fileChangesRegex;
 
 ///
 ///  A list of ignore prefixes which are checked in-kernel.
@@ -163,7 +165,7 @@
 ///  Filters are only applied on santad startup.
 ///  TODO(bur): Support add / remove of filters while santad is running.
 ///
-@property(nullable, readonly, nonatomic) NSArray *fileChangesPrefixFilters;
+@property(nullable, readonly, nonatomic) NSArray* fileChangesPrefixFilters;
 
 ///
 ///  Enable __PAGEZERO protection, defaults to YES
@@ -187,6 +189,21 @@
 ///  This will be removed in the near future.
 ///
 @property(readonly, nonatomic) BOOL enableAntiTamperProcessSuspendResume;
+
+///
+///  Array of signing IDs (in teamID:signingID format) whose processes should be
+///  protected from suspension via pid_suspend. Defaults to nil.
+///
+@property(readonly, nonatomic, nullable) NSArray<NSString*>* antiSuspendSigningIDs;
+
+///
+///  When YES, signals delegated by launchd on behalf of any Apple platform
+///  binary (instigator->is_platform_binary == true) targeting santad are
+///  allowed, in addition to the hardcoded allowlist baked into the tamper
+///  resistance client. Defaults to NO. Available on macOS 15.5+ where the ES
+///  SIGNAL event exposes the instigator field; ignored on older OSes.
+///
+@property(readonly, nonatomic) BOOL allowDelegatedSignals;
 
 ///
 ///  Defines how event logs are stored. Options are:
@@ -215,7 +232,7 @@
 /// converted to the SNTEventLogType enum. If the key is not set, the default log
 /// type is returned.
 ///
-@property(nonnull, readonly, nonatomic) NSString *eventLogTypeRaw;
+@property(nonnull, readonly, nonatomic) NSString* eventLogTypeRaw;
 
 ///
 ///  If eventLogType is set to Filelog, eventLogPath will provide the path to save logs.
@@ -223,14 +240,14 @@
 ///
 ///  @note: This property is KVO compliant, but should only be read once at santad startup.
 ///
-@property(nonnull, readonly, nonatomic) NSString *eventLogPath;
+@property(nonnull, readonly, nonatomic) NSString* eventLogPath;
 
 ///
 ///  Array of strings of telemetry events that should be logged.
 ///
 ///  @note: This property is KVO compliant.
 ///
-@property(nullable, readonly, nonatomic) NSArray<NSString *> *telemetry;
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* telemetry;
 
 ///
 ///  If eventLogType is set to protobuf, spoolDirectory will provide the base path used for
@@ -239,7 +256,7 @@
 ///
 ///  @note: This property is KVO compliant, but should only be read once at santad startup.
 ///
-@property(nonnull, readonly, nonatomic) NSString *spoolDirectory;
+@property(nonnull, readonly, nonatomic) NSString* spoolDirectory;
 
 ///
 ///  If eventLogType is set to protobuf, spoolDirectoryFileSizeThresholdKB sets the per-file size
@@ -316,13 +333,27 @@
 @property(readonly) uint32_t telemetryExportMaxFilesPerBatch;
 
 ///
+///  CEL expressions used to filter telemetry events during export.
+///
+///  @note: This property is KVO compliant.
+///
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* telemetryFilterExpressions;
+
+///
+///  CEL rules evaluated as fallback when no rules match, before scope checks.
+///
+///  @note: This property is KVO compliant.
+///
+@property(nullable, readonly, nonatomic) NSArray<SNTCELFallbackRule*>* celFallbackRules;
+
+///
 ///  If set, contains the filesystem access policy configuration.
 ///
 ///  @note: The property fileAccessPolicyPlist will be ignored if
 ///         fileAccessPolicy is set.
 ///  @note: This property is KVO compliant.
 ///
-@property(nullable, readonly, nonatomic) NSDictionary *fileAccessPolicy;
+@property(nullable, readonly, nonatomic) NSDictionary* fileAccessPolicy;
 
 ///
 ///  If set, contains the path to the filesystem access policy config plist.
@@ -330,7 +361,7 @@
 ///  @note: This property will be ignored if fileAccessPolicy is set.
 ///  @note: This property is KVO compliant.
 ///
-@property(nullable, readonly, nonatomic) NSString *fileAccessPolicyPlist;
+@property(nullable, readonly, nonatomic) NSString* fileAccessPolicyPlist;
 
 ///
 ///  This is the message shown to the user when access to a file is blocked
@@ -340,7 +371,7 @@
 ///
 ///  @note: This property is KVO compliant.
 ///
-@property(nullable, readonly, nonatomic) NSString *fileAccessBlockMessage;
+@property(nullable, readonly, nonatomic) NSString* fileAccessBlockMessage;
 
 ///
 ///  If fileAccessPolicyPlist is set, fileAccessPolicyUpdateIntervalSec
@@ -383,6 +414,39 @@
 ///
 @property(readonly, nonatomic) BOOL enableMachineIDDecoration;
 
+///
+///  Currently defined settings for Santa's network extension. Its value is set by a sync server.
+///
+@property(nullable, readonly) SNTSyncNetworkExtensionSettings* syncNetworkExtensionSettings;
+
+///
+///  Set the mode network extension settings as received from a sync server.
+///
+- (void)setSyncServerSyncNetworkExtensionSettings:
+    (nullable SNTSyncNetworkExtensionSettings*)syncNetworkExtensionSettings;
+
+///
+///  The push token chain as received from a sync server. This is used to
+///  validate sync v2 feature access. This will always be an array of two
+///  strings. The first is the account JWT and the second is the user JWT.
+///
+@property(nullable, readonly) NSArray<NSString*>* pushTokenChain;
+
+///
+///  Set the push token chain as received from a sync server.
+///
+- (void)setSyncServerPushTokenChain:(nonnull NSArray<NSString*>*)pushTokenChain;
+
+///
+///  Set the telemetry filter expressions as received from a sync server.
+///
+- (void)setSyncServerTelemetryFilterExpressions:(nullable NSArray<NSString*>*)expressions;
+
+///
+///  Set the CEL fallback expressions as received from a sync server.
+///
+- (void)setSyncServerCELFallbackRules:(nullable NSArray<SNTCELFallbackRule*>*)rules;
+
 #pragma mark - GUI Settings
 
 ///
@@ -420,13 +484,13 @@
 /// The text to display when opening Santa.app.
 /// If unset, the default text will be displayed.
 ///
-@property(nullable, readonly, nonatomic) NSString *aboutText;
+@property(nullable, readonly, nonatomic) NSString* aboutText;
 
 ///
 ///  The URL to open when the user clicks "More Info..." when opening Santa.app.
 ///  If unset, the button will not be displayed.
 ///
-@property(nullable, readonly, nonatomic) NSURL *moreInfoURL;
+@property(nullable, readonly, nonatomic) NSURL* moreInfoURL;
 
 ///
 ///  When the user gets a block notification, a button can be displayed which will
@@ -435,96 +499,144 @@
 ///  This property contains a kind of format string to be turned into the URL to send them to.
 ///  The following sequences will be replaced in the final URL:
 ///
-///  %file_sha%    -- SHA-256 of the file that was blocked.
-///  %machine_id%  -- ID of the machine.
-///  %username%    -- executing user.
-///  %serial%      -- System's serial number.
-///  %uuid%        -- System's UUID.
-///  %hostname%    -- System's full hostname.
+///  %file_identifier%            -- SHA-256 of the binary.
+///  %bundle_or_file_identifier%  -- Bundle hash if available, otherwise binary SHA-256.
+///  %file_sha%                   -- Deprecated, acts like bundle_or_file_identifier
+///  %file_bundle_id%             -- Bundle ID of the binary.
+///  %team_id%                    -- Team ID from the signature.
+///  %signing_id%                 -- Signing ID from the signature.
+///  %cdhash%                     -- CDHash of the binary.
+///  %username%                   -- Executing user.
+///  %machine_id%                 -- ID of the machine.
+///  %hostname%                   -- System's full hostname.
+///  %uuid%                       -- System's UUID.
+///  %serial%                     -- System's serial number.
 ///
 ///  @note: This is not an NSURL because the format-string parsing is done elsewhere.
 ///
 ///  If this item isn't set, the Open Event button will not be displayed.
 ///
-@property(nullable, readonly, nonatomic) NSString *eventDetailURL;
+@property(nullable, readonly, nonatomic) NSString* eventDetailURL;
 
 ///
 ///  Set the EventDetailURL as received from a sync server.
 ///
-- (void)setSyncServerEventDetailURL:(nullable NSString *)eventDetailURL;
+- (void)setSyncServerEventDetailURL:(nullable NSString*)eventDetailURL;
 
 ///
 ///  Related to the above property, this string represents the text to show on the button.
 ///
-@property(nullable, readonly, nonatomic) NSString *eventDetailText;
+@property(nullable, readonly, nonatomic) NSString* eventDetailText;
 
 ///
 ///  Set the EventDetailText as received from a sync server.
 ///
-- (void)setSyncServerEventDetailText:(nullable NSString *)eventDetailText;
+- (void)setSyncServerEventDetailText:(nullable NSString*)eventDetailText;
+
+///
+///  When the user gets a file access block notification, a button can be displayed which will
+///  take them to a web page with more information about that event.
+///
+///  This property contains a kind of format string to be turned into the URL to send them to.
+///  The following sequences will be replaced in the final URL:
+///
+///  %rule_version%    -- Version of the rule that was violated.
+///  %rule_name%       -- Name of the rule that was violated.
+///  %accessed_path%   -- Path accessed by the binary.
+///  %file_identifier% -- SHA-256 of the binary that performed the access.
+///  %username%        -- Executing user.
+///  %team_id%         -- Team ID from the signature.
+///  %signing_id%      -- Signing ID from the signature.
+///  %cdhash%          -- CDHash of the binary.
+///  %machine_id%      -- ID of the machine.
+///  %hostname%        -- System's full hostname.
+///  %uuid%            -- System's UUID.
+///  %serial%          -- System's serial number.
+///
+///  @note: This is not an NSURL because the format-string parsing is done elsewhere.
+///
+///  If this item isn't set, the Open Event button will not be displayed for file access events.
+///
+@property(nullable, readonly, nonatomic) NSString* fileAccessEventDetailURL;
+
+///
+///  Set the FileAccessEventDetailURL as received from a sync server.
+///
+- (void)setSyncServerFileAccessEventDetailURL:(nullable NSString*)fileAccessEventDetailURL;
+
+///
+///  Related to FileAccessEventDetailURL, this string represents the text to show on the
+///  button for file access events.
+///
+@property(nullable, readonly, nonatomic) NSString* fileAccessEventDetailText;
+
+///
+///  Set the FileAccessEventDetailText as received from a sync server.
+///
+- (void)setSyncServerFileAccessEventDetailText:(nullable NSString*)fileAccessEventDetailText;
 
 ///
 ///  This string represents the text to show on the "Dismiss" button in the UI instead of "Dismiss".
 ///
-@property(nullable, readonly, nonatomic) NSString *dismissText;
+@property(nullable, readonly, nonatomic) NSString* dismissText;
 
 ///
 ///  In lockdown mode this is the message shown to the user when an unknown binary
 ///  is blocked. If this message is not configured, a reasonable default is provided.
 ///
-@property(nullable, readonly, nonatomic) NSString *unknownBlockMessage;
+@property(nullable, readonly, nonatomic) NSString* unknownBlockMessage;
 
 ///
 ///  This is the message shown to the user when a binary is blocked because of a rule,
 ///  if that rule doesn't provide a custom message. If this is not configured, a reasonable
 ///  default is provided.
 ///
-@property(nullable, readonly, nonatomic) NSString *bannedBlockMessage;
+@property(nullable, readonly, nonatomic) NSString* bannedBlockMessage;
 
 ///
 /// This is the message shown to the user when a USB storage device's mount is denied
 /// from the BlockUSBMount configuration setting. If not configured, a reasonable
 /// default is provided.
 ///
-@property(nullable, readonly, nonatomic) NSString *bannedUSBBlockMessage;
+@property(nullable, readonly, nonatomic) NSString* bannedUSBBlockMessage;
 
 ///
 /// This is the message shown to the user when a USB storage device's mount is forcibly
 /// remounted to a different set of permissions from the BlockUSB and RemountUSBMode
 /// configuration settings. If not configured, a reasonable default is provided.
 ///
-@property(nullable, readonly, nonatomic) NSString *remountUSBBlockMessage;
+@property(nullable, readonly, nonatomic) NSString* remountUSBBlockMessage;
 
 ///
 /// This is the message shown to the user when a network share mount is denied
 /// due to the BlockNetworkMount configuration setting. If not configured, a
 /// reasonable default is provided.
 ///
-@property(nullable, readonly, nonatomic) NSString *bannedNetworkMountBlockMessage;
+@property(nullable, readonly, nonatomic) NSString* bannedNetworkMountBlockMessage;
 
 ///
 ///  Set the message to be shown when a network mount is blocked as
 ///  received from a sync server.
 ///
-- (void)setSyncServerBannedNetworkMountBlockMessage:(nullable NSString *)msg;
+- (void)setSyncServerBannedNetworkMountBlockMessage:(nullable NSString*)msg;
 
 ///
 ///  The notification text to display when the client goes into MONITOR mode.
 ///  Defaults to "Switching into Monitor mode"
 ///
-@property(nullable, readonly, nonatomic) NSString *modeNotificationMonitor;
+@property(nullable, readonly, nonatomic) NSString* modeNotificationMonitor;
 
 ///
 ///  The notification text to display when the client goes into LOCKDOWN mode.
 ///  Defaults to "Switching into Lockdown mode"
 ///
-@property(nullable, readonly, nonatomic) NSString *modeNotificationLockdown;
+@property(nullable, readonly, nonatomic) NSString* modeNotificationLockdown;
 
 ///
 ///  The notification text to display when the client goes into STANDALONE mode.
 ///  Defaults to "Switching into Standalone mode"
 ///
-@property(nullable, readonly, nonatomic) NSString *modeNotificationStandalone;
+@property(nullable, readonly, nonatomic) NSString* modeNotificationStandalone;
 
 ///
 ///  If set to true, when a user is presented with a GUI notification there will be
@@ -547,7 +659,7 @@
 ///
 ///  If set, this value will override `BrandingCompanyName`.
 ///
-@property(nullable, readonly, nonatomic) NSURL *brandingCompanyLogo;
+@property(nullable, readonly, nonatomic) NSURL* brandingCompanyLogo;
 
 ///
 ///  If set, the logo that will be displayed on Santa UI when the UI will be
@@ -563,14 +675,14 @@
 ///  If set, and the UI will be shown in dark mode, this value will
 ///  override both `BrandingCompanyLogo` and `BrandingCompanyName`.
 ///
-@property(nullable, readonly, nonatomic) NSURL *brandingCompanyLogoDark;
+@property(nullable, readonly, nonatomic) NSURL* brandingCompanyLogoDark;
 
 ///
 ///  If this value is set, the text will be be shown on Santa UI.
 ///
 ///  This setting is ignored if brandingCompanyLogo/brandingCompanyLogoDark are set.
 ///
-@property(nullable, readonly, nonatomic) NSString *brandingCompanyName;
+@property(nullable, readonly, nonatomic) NSString* brandingCompanyName;
 
 ///
 ///  If this is set to true, the UI will use different fonts on April 1st, May 4th and October 31st.
@@ -585,19 +697,27 @@
 @property(readonly, nonatomic) BOOL enableMenuItem;
 
 /// User defaults key for user override of the menu item enabled setting.
-extern NSString *_Nonnull const kEnableMenuItemUserOverride;
+extern NSString* _Nonnull const kEnableMenuItemUserOverride;
 
 #pragma mark - Sync Settings
 
 ///
-/// Returns whether or not Santa is able to use private Sync V2 features
+/// Returns whether or not Santa is able to use private Sync V2 features. This
+/// can only be called from the daemon. All other Santa components need to ask
+/// the daemon for this value.
 ///
 - (BOOL)isSyncV2Enabled;
 
 ///
 ///  The base URL of the sync server.
 ///
-@property(nullable, readonly, nonatomic) NSURL *syncBaseURL;
+@property(nullable, readonly, nonatomic) NSURL* syncBaseURL;
+
+///
+///  Whether a SyncBaseURL value exists in the configuration, without any parsing or validation.
+///  Use this to distinguish "no URL configured" from "URL configured but rejected by policy."
+///
+@property(readonly, nonatomic) BOOL syncBaseURLConfigured;
 
 ///
 ///  If enabled, syncing will use binary protobufs for transfer instead
@@ -611,7 +731,7 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///  are loosely documented at
 ///  https://developer.apple.com/documentation/cfnetwork/global-proxy-settings-constants.
 ///
-@property(nullable, readonly, nonatomic) NSDictionary *syncProxyConfig;
+@property(nullable, readonly, nonatomic) NSDictionary* syncProxyConfig;
 
 ///
 ///  Extra headers to include in all requests made during syncing.
@@ -632,27 +752,27 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///  are able to use a different header for this that would be safest but if not
 ///  using Authorization /should/ be fine.
 ///
-@property(nullable, readonly, nonatomic) NSDictionary *syncExtraHeaders;
+@property(nullable, readonly, nonatomic) NSDictionary* syncExtraHeaders;
 
 ///
 ///  The machine owner.
 ///
-@property(nullable, readonly, nonatomic) NSString *machineOwner;
+@property(nullable, readonly, nonatomic) NSString* machineOwner;
 
 ///
 ///  The machine owner's groups.
 ///
-@property(nullable, readonly, nonatomic) NSArray<NSString *> *machineOwnerGroups;
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* machineOwnerGroups;
 
 ///
 ///  The last date of a successful full sync.
 ///
-@property(nullable, nonatomic) NSDate *fullSyncLastSuccess;
+@property(nullable, nonatomic) NSDate* fullSyncLastSuccess;
 
 ///
 ///  The last date of a successful rule sync.
 ///
-@property(nullable, nonatomic) NSDate *ruleSyncLastSuccess;
+@property(nullable, nonatomic) NSDate* ruleSyncLastSuccess;
 
 ///
 ///  Type of sync required (e.g. normal, clean, etc.).
@@ -667,10 +787,20 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 @property(readonly, nonatomic) NSUInteger fullSyncInterval;
 
 ///
+///  Set the full sync interval as received from a sync server.
+///
+- (void)setSyncServerFullSyncInterval:(NSUInteger)interval;
+
+///
 ///  Full sync interval in seconds while listening for push notifications.
 ///  Defaults to kDefaultPushNotificationsFullSyncInterval.
 ///
 @property(readonly, nonatomic) NSUInteger pushNotificationsFullSyncInterval;
+
+///
+///  Set the push notifications full sync interval as received from a sync server.
+///
+- (void)setSyncServerPushNotificationsFullSyncInterval:(NSUInteger)interval;
 
 ///
 ///  Enable statistics uploading to polaris.northpole.security.
@@ -686,7 +816,7 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///  Only populate this field with a value provided to you by
 ///  North Pole Security, Inc.
 ///
-@property(nullable, readonly, nonatomic) NSString *statsOrganizationID;
+@property(nullable, readonly, nonatomic) NSString* statsOrganizationID;
 
 ///
 ///  If YES, enables bundle detection for blocked events.
@@ -697,22 +827,22 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///
 ///  Currently defined export configuration. Its value is set by a sync server.
 ///
-@property(nullable, readonly) SNTExportConfiguration *exportConfig;
+@property(nullable, readonly) SNTExportConfiguration* exportConfig;
 
 ///
 ///  Set the export configuration as received from a sync server.
 ///
-- (void)setSyncServerExportConfig:(nonnull SNTExportConfiguration *)exportConfig;
+- (void)setSyncServerExportConfig:(nonnull SNTExportConfiguration*)exportConfig;
 
 ///
 ///  Currently defined mode transition configuration. Its value is set by a sync server.
 ///
-@property(nullable, readonly) SNTModeTransition *modeTransition;
+@property(nullable, readonly) SNTModeTransition* modeTransition;
 
 ///
 ///  Set the mode transition configuration as received from a sync server.
 ///
-- (void)setSyncServerModeTransition:(nonnull SNTModeTransition *)modeTransition;
+- (void)setSyncServerModeTransition:(nonnull SNTModeTransition*)modeTransition;
 
 ///
 ///  Return if Santa is temporarily in Monitor Mode and will revert back
@@ -723,7 +853,7 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///
 ///  Set Santa to be in Monitor Mode temporarily
 ///
-- (void)enterTemporaryMonitorMode:(nullable NSDictionary *)temporaryMonitorModeState;
+- (void)enterTemporaryMonitorMode:(nullable NSDictionary*)temporaryMonitorModeState;
 
 ///
 ///  Set Santa as having left temporary Monitor Mode
@@ -733,25 +863,52 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///
 /// Returns the Temporary Monitor Mode state if it exists
 ///
-- (nullable NSDictionary *)savedTemporaryMonitorModeState;
+- (nullable NSDictionary*)savedTemporaryMonitorModeState;
 
 #pragma mark - USB Settings
 
 ///
-/// USB Mount Blocking. Defaults to false.
+/// The action to apply to all removable media. Defaults to Allow.
+/// If unset, falls back to deprecated BlockUSBMount + RemountUSBMode.
 ///
-@property(nonatomic, readonly) BOOL blockUSBMount;
+@property(nonatomic, readonly) SNTRemovableMediaAction removableMediaAction;
 
 ///
-///  Set the block USB mount state as received from a sync server.
+///  Set the removable media action as received from a sync server.
 ///
-- (void)setSyncServerBlockUSBMount:(BOOL)enabled;
+- (void)setSyncServerRemovableMediaAction:(nullable NSString*)action;
 
 ///
-/// Comma-separated `$ mount -o` arguments used for forced remounting of USB devices. Default
-/// to fully allow/deny without remounting if unset.
+/// Mount flags for removable media when action is "Remount".
+/// If unset, falls back to deprecated RemountUSBMode.
 ///
-@property(nullable, nonatomic) NSArray<NSString *> *remountUSBMode;
+@property(nullable, nonatomic, readonly) NSArray<NSString*>* removableMediaRemountFlags;
+
+///
+///  Set the removable media remount flags as received from a sync server.
+///
+- (void)setSyncServerRemovableMediaRemountFlags:(nullable NSArray<NSString*>*)flags;
+
+///
+/// The action to apply to encrypted removable media.
+/// If unset, encrypted volumes use removableMediaAction.
+///
+@property(nonatomic, readonly) SNTRemovableMediaAction encryptedRemovableMediaAction;
+
+///
+///  Set the encrypted removable media action as received from a sync server.
+///
+- (void)setSyncServerEncryptedRemovableMediaAction:(nullable NSString*)action;
+
+///
+/// Mount flags for encrypted removable media when action is "Remount".
+///
+@property(nullable, nonatomic, readonly) NSArray<NSString*>* encryptedRemovableMediaRemountFlags;
+
+///
+///  Set the encrypted removable media remount flags as received from a sync server.
+///
+- (void)setSyncServerEncryptedRemovableMediaRemountFlags:(nullable NSArray<NSString*>*)flags;
 
 ///
 /// Network Mount Blocking. Defaults to false.
@@ -767,12 +924,12 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 //
 /// Set of hosts that are allowed to be mounted when blockNetworkMount is true.
 ///
-@property(readonly, nullable) NSArray<NSString *> *allowedNetworkMountHosts;
+@property(readonly, nullable) NSArray<NSString*>* allowedNetworkMountHosts;
 
 ///
 ///  Set the explicitly allowed hosts when network mounts are blocked.
 ///
-- (void)setSyncServerAllowedNetworkMountHosts:(nullable NSArray<NSString *> *)hosts;
+- (void)setSyncServerAllowedNetworkMountHosts:(nullable NSArray<NSString*>*)hosts;
 
 ///
 /// If set, defines the action that should be taken on existing USB mounts when
@@ -805,12 +962,12 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///
 ///  Set the action that will override file access policy config action
 ///
-- (void)setSyncServerOverrideFileAccessAction:(nonnull NSString *)action;
+- (void)setSyncServerOverrideFileAccessAction:(nonnull NSString*)action;
 
 ///
 ///  If set, this over-rides the default machine ID used for syncing.
 ///
-@property(nullable, readonly, nonatomic) NSString *machineID;
+@property(nullable, readonly, nonatomic) NSString* machineID;
 
 #pragma mark Transitive Allowlist Settings
 
@@ -827,36 +984,36 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///  If set, this is valid PEM containing one or more certificates to be used to evaluate the
 ///  server's SSL chain, overriding the list of trusted CAs distributed with the OS.
 ///
-@property(nullable, readonly, nonatomic) NSData *syncServerAuthRootsData;
+@property(nullable, readonly, nonatomic) NSData* syncServerAuthRootsData;
 
 ///
 ///  This property is the same as the above but is a file on disk containing the PEM data.
 ///
-@property(nullable, readonly, nonatomic) NSString *syncServerAuthRootsFile;
+@property(nullable, readonly, nonatomic) NSString* syncServerAuthRootsFile;
 
 #pragma mark Client Auth Settings
 
 ///
 ///  If set, this contains the location of a PKCS#12 certificate to be used for sync authentication.
 ///
-@property(nullable, readonly, nonatomic) NSString *syncClientAuthCertificateFile;
+@property(nullable, readonly, nonatomic) NSString* syncClientAuthCertificateFile;
 
 ///
 ///  Contains the password for the pkcs#12 certificate.
 ///
-@property(nullable, readonly, nonatomic) NSString *syncClientAuthCertificatePassword;
+@property(nullable, readonly, nonatomic) NSString* syncClientAuthCertificatePassword;
 
 ///
 ///  If set, this is the Common Name of a certificate in the System keychain to be used for
 ///  sync authentication. The corresponding private key must also be in the keychain.
 ///
-@property(nullable, readonly, nonatomic) NSString *syncClientAuthCertificateCn;
+@property(nullable, readonly, nonatomic) NSString* syncClientAuthCertificateCn;
 
 ///
 ///  If set, this is the Issuer Name of a certificate in the System keychain to be used for
 ///  sync authentication. The corresponding private key must also be in the keychain.
 ///
-@property(nullable, readonly, nonatomic) NSString *syncClientAuthCertificateIssuer;
+@property(nullable, readonly, nonatomic) NSString* syncClientAuthCertificateIssuer;
 
 ///
 ///  If true, syncs will upload events when a clean sync is requested. Defaults to false.
@@ -897,17 +1054,17 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///
 ///  Contains the FCM project name.
 ///
-@property(nullable, readonly, nonatomic) NSString *fcmProject;
+@property(nullable, readonly, nonatomic) NSString* fcmProject;
 
 ///
 ///  Contains the FCM project entity.
 ///
-@property(nullable, readonly, nonatomic) NSString *fcmEntity;
+@property(nullable, readonly, nonatomic) NSString* fcmEntity;
 
 ///
 ///  Contains the FCM project API key.
 ///
-@property(nullable, readonly, nonatomic) NSString *fcmAPIKey;
+@property(nullable, readonly, nonatomic) NSString* fcmAPIKey;
 
 ///
 ///  True if fcmProject, fcmEntity and fcmAPIKey are all set. Defaults to false.
@@ -934,12 +1091,12 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///
 /// URL describing where metrics are exported, defaults to nil.
 ///
-@property(nullable, readonly, nonatomic) NSURL *metricURL;
+@property(nullable, readonly, nonatomic) NSURL* metricURL;
 
 ///
 /// Extra Metric Labels to add to the metrics payloads.
 ///
-@property(nullable, readonly, nonatomic) NSDictionary *extraMetricLabels;
+@property(nullable, readonly, nonatomic) NSDictionary* extraMetricLabels;
 
 ///
 /// Duration in seconds of how often the metrics should be exported.
@@ -955,19 +1112,28 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 /// List of prefix strings for which individual entitlement keys with a matching
 /// prefix should not be logged.
 ///
-@property(nullable, readonly, nonatomic) NSArray<NSString *> *entitlementsPrefixFilter;
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* entitlementsPrefixFilter;
 
 ///
 /// List of TeamIDs for which entitlements should not be logged. Use the string
 /// "platform" to refer to platform binaries.
 ///
-@property(nullable, readonly, nonatomic) NSArray<NSString *> *entitlementsTeamIDFilter;
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* entitlementsTeamIDFilter;
 
 ///
 /// List of enabled process annotations.
 /// This property is not KVO compliant.
 ///
-@property(nullable, readonly, nonatomic) NSArray<NSString *> *enabledProcessAnnotations;
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* enabledProcessAnnotations;
+
+///
+///  If set, only the listed command types will be accepted from the sync server.
+///  Command names are lowercase strings matching proto field names: "kill", "ping", "eventupload".
+///  When unset (nil), all commands are allowed.
+///
+///  This is a forced config key (MDM only) — not settable via sync server.
+///
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* allowedSantaCommands;
 
 ///
 ///  Retrieve an initialized singleton configurator object using the default file path.
@@ -978,7 +1144,7 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 ///  Replace the shared configurator with a custom one using a static config.
 ///
 #ifdef DEBUG
-+ (void)overrideConfig:(nonnull NSDictionary *)config;
++ (void)overrideConfig:(nonnull NSDictionary*)config;
 #endif
 
 ///
@@ -987,27 +1153,45 @@ extern NSString *_Nonnull const kEnableMenuItemUserOverride;
 - (void)clearSyncState;
 
 ///
+///  Buffer a series of sync-state mutations into a single atomic commit.
+///
+///  Inside the block, calls to `updateSyncStateForKey:value:` and
+///  `clearSyncState` write only to an in-memory working dictionary —
+///  they do not fire KVO and do not write to disk. When the block
+///  returns, the working dictionary is assigned to `syncState` (single
+///  KVO fire) and saved to disk (single `writeToFile:atomically:YES`).
+///
+///  Returns `YES` when both the in-memory commit and the disk write
+///  succeed. Returns `NO` when nested inside another batch (asserts in
+///  debug, logs and skips in release) or when the disk write fails. The
+///  block is not expected to raise exceptions; if one escapes it will
+///  crash the daemon, by design. Callers should gate any post-commit
+///  work that depends on durable state on the return value.
+///
+- (BOOL)performSyncStateBatch:(nonnull void(NS_NOESCAPE ^)(void))block;
+
+///
 ///  Validate the configuration profile.
 ///
-- (nullable NSArray *)validateConfiguration;
+- (nullable NSArray*)validateConfiguration;
 
 #pragma mark Stats Submission State
 
 ///
 /// Timestamp of the last time a stats submission was attempted
 ///
-@property(nullable, readonly, nonatomic) NSDate *lastStatsSubmissionTimestamp;
+@property(nullable, readonly, nonatomic) NSDate* lastStatsSubmissionTimestamp;
 
 ///
 /// Santa version information from the last time a stats submission was attempted
 ///
-@property(nullable, readonly, nonatomic) NSString *lastStatsSubmissionVersion;
+@property(nullable, readonly, nonatomic) NSString* lastStatsSubmissionVersion;
 
 ///
 /// Update the stats state file
 ///
-- (void)saveStatsSubmissionAttemptTime:(nullable NSDate *)timestamp
-                               version:(nullable NSString *)version;
+- (void)saveStatsSubmissionAttemptTime:(nullable NSDate*)timestamp
+                               version:(nullable NSString*)version;
 
 ///
 /// Returns true if the system has rebooted since the last time santad was run.

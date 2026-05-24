@@ -133,6 +133,38 @@ export const SantaConfigKeyGroups: SantaConfigGroups = {
         See Stats documentation for complete details`,
       type: "string",
     },
+    {
+      key: "AntiSuspendSigningIDs",
+      description: "A list of Signing IDs to protect from `pid_suspend` calls.",
+      type: "string",
+      repeated: true,
+      versionAdded: "2026.3",
+    },
+    {
+      key: "AllowedSantaCommands",
+      description:
+        `Array of allowed Santa Commands. If the key \`AllowedSantaCommands\` is unset (nil), all commands are allowed.
+        If \`AllowedSantaCommands\` is an empty array, none of the commands are allowed.`,
+      type: "string",
+      syncConfigurable: false,
+      repeated: true,
+      possibleValues: [
+        { value: "kill" },
+        { value: "ping" },
+        { value: "eventupload" },
+      ],
+      versionAdded: "2026.3",
+    },
+    {
+      key: "AllowDelegatedSignals",
+      description:
+        `If true, signals delegated by \'launchd\' on behalf of any Apple platform binary targeting \'santad\'
+        are allowed.`,
+      type: "bool",
+      defaultValue: false,
+      syncConfigurable: false,
+      versionAdded: "2026.4",
+    },
   ],
   gui: [
     {
@@ -202,6 +234,40 @@ sequences will be replaced in the final URL:
       type: "string",
     },
     {
+      key: "FileAccessEventDetailURL",
+      description: `When the user gets a file access block notification, a button can be displayed which will take them
+      to a web page with more information about that event. This URL will be used for all file access rules unless
+      overridden by a rule-specific option.
+
+This property supports several placeholders in the string that will be replaced before the URL is constructed.
+The following sequences will be replaced in the final URL:
+
+| Placeholder        | Description                                              |
+| ------------------ | -------------------------------------------------------- |
+| %rule_version%     | Version of the rule that was violated                    |
+| %rule_name%        | Name of the rule that was violated                       |
+| %accessed_path%    | The path accessed by the binary                          |
+| %file_identifier%  | SHA-256 of the binary that performed the access          |
+| %username%         | The executing user                                       |
+| %team_id%          | The Team ID that signed the binary, if any               |
+| %signing_id%       | The Signing ID of the binary, if any                     |
+| %cdhash%           | The binary's CDHash, if any                              |
+| %machine_id%       | ID of the machine                                        |
+| %hostname%         | System's full hostname                                   |
+| %uuid%             | System's UUID                                            |
+| %serial%           | System's serial number                                   |
+
+**Example**: \`https://sync-server-hostname/%machine_id%/%rule_name%/%rule_version%\`
+`,
+      type: "string",
+    },
+    {
+      key: "FileAccessEventDetailText",
+      description: `Related to the \`FileAccessEventDetailURL\` key, this string represents the text to show on the button for file
+      access events`,
+      type: "string",
+    },
+    {
       key: "DismissText",
       description: `The text to display on the button that dismisses the binary block dialog. The default text is
         "Dismiss"`,
@@ -233,12 +299,12 @@ sequences will be replaced in the final URL:
     },
     {
       key: "BannedUSBBlockMessage",
-      description: `Message to display when a USB device is prevented from being mounted`,
+      description: `Message to display when a Removable Media (e.g. USB device) is prevented from being mounted`,
       type: "string",
     },
     {
       key: "RemountUSBBlockMessage",
-      description: `Message to display when a USB device is allowed to be mounted with a subset of the requested flags
+      description: `Message to display when a Removable Media (e.g. USB device) is allowed to be mounted with a subset of the requested flags
         as defined by \`RemountUSBMode\``,
       type: "string",
     },
@@ -258,7 +324,8 @@ sequences will be replaced in the final URL:
     },
     {
       key: "BrandingCompanyName",
-      description: `The company name to display on Santa UIs. This setting is ignored if \`BrandingCompanyLogo\` is set.`,
+      description: `The company name to display on Santa GUIs as well as in messages written to the TTY. For GUI
+      windows, this setting is ignored if \`BrandingCompanyLogo\` is set.`,
       type: "string",
       versionAdded: "2026.1",
     },
@@ -341,6 +408,7 @@ sequences will be replaced in the final URL:
         { value: "LaunchItem" },
         { value: "TCCModification" },
         { value: "XProtect" },
+        { value: "ProcSuspendResume" },
         { value: "None" },
       ],
       versionAdded: "2024.11",
@@ -402,7 +470,7 @@ changes in the release notes of any future release that changes them.`,
         limit for files stored in the spool directory. Events are buffered in memory until this threshold would be
         exceeded (or \`SpoolDirectoryEventMaxFlushTimeSec\` is exceeded)`,
       type: "integer",
-      defaultValue: 100,
+      defaultValue: 250,
       enableIf: (data) => data.EventLogType == "protobuf",
     },
     {
@@ -419,7 +487,7 @@ changes in the release notes of any future release that changes them.`,
         of time events will stay buffered in memory before being flushed to disk, regardless of whether or not
         \`SpoolDirectoryFileSizeThresholdKB\` would be exceeded`,
       type: "integer",
-      defaultValue: 10,
+      defaultValue: 15,
       enableIf: (data) => data.EventLogType == "protobuf",
     },
     {
@@ -430,16 +498,32 @@ changes in the release notes of any future release that changes them.`,
     },
     {
       key: "EntitlementsPrefixFilter",
-      description: `Entitlement prefixes that should not be logged (for example: \`com.apple.private\`).`,
+      description: `Filters entitlements from execution telemetry based on prefix (for example:
+        \`com.apple.private\`). Entitlements matching a prefix in this list will be omitted
+        from the logged event. This does not prevent the execution event itself from being
+        logged - it only controls which entitlements are included in the event. Entitlements
+        are only logged when \`EventLogType\` is set to \`protobuf\` or \`json\`.`,
       type: "string",
       repeated: true,
     },
     {
       key: "EntitlementsTeamIDFilter",
-      description: `Entitlements from processes with a matching TeamID in the code signature
-        will not be logged. Use the value \`platform\` to filter entitlements from platform binaries.`,
+      description: `Filters entitlements from execution telemetry based on the process's
+        TeamID. When a process's code signature has a TeamID matching an entry in this list,
+        its entitlements will be omitted from the logged event. This does not prevent the
+        execution event itself from being logged - it only controls which entitlements are
+        included in the event. Entitlements are only logged when \`EventLogType\` is set to
+        \`protobuf\` or \`json\`. Use the value \`platform\` to filter entitlements from
+        platform binaries.`,
       type: "string",
       repeated: true,
+    },
+    {
+      key: "TelemetryFilterExpressions",
+      description: `A list of CEL expressions for filtering/redacting rows before upload. Only useful for Workshop customers.`,
+      type: "string",
+      repeated: true,
+      versionAdded: "2026.2",
     },
   ],
   faa: [
@@ -699,17 +783,19 @@ changes in the release notes of any future release that changes them.`,
   usb: [
     {
       key: "BlockUSBMount",
-      description: "If true, blocking USB Mass storage feature is enabled.",
+      description: "Deprecated: use \`RemovableMediaAction\` instead. If true, blocking Removable Media (e.g. USB Mass storage) feature is enabled.",
       type: "bool",
       syncConfigurable: true,
       defaultValue: false,
+      versionDeprecated: "2026.3",
     },
     {
       key: "RemountUSBMode",
-      description: `Array of strings for arguments to pass to \`mount -o\` when forcibly remounting devices.`,
+      description: `Deprecated: use \`RemovableMediaRemountFlags\` instead. Array of strings for arguments to pass to \`mount -o\` when forcibly remounting devices.`,
       type: "string",
       syncConfigurable: true,
       repeated: true,
+      versionDeprecated: "2026.3",
       possibleValues: [
         { value: "rdonly" },
         { value: "noexec" },
@@ -723,11 +809,73 @@ changes in the release notes of any future release that changes them.`,
       enableIf: (data) => data.BlockUSBMount,
     },
     {
+      key: "RemovableMediaAction",
+      description:
+        "Action for all removable media. If unset, falls back to deprecated \`BlockUSBMount\` + \`RemountUSBMode\`.",
+      type: "string",
+      syncConfigurable: true,
+      possibleValues: [
+        { value: "Allow" },
+        { value: "Block" },
+        { value: "Remount" },
+      ],
+    },
+    {
+      key: "RemovableMediaRemountFlags",
+      description:
+        "Array of mount flag arguments when \`RemovableMediaAction\` is Remount. If unset, falls back to deprecated \`RemountUSBMode\`.",
+      type: "string",
+      syncConfigurable: true,
+      repeated: true,
+      possibleValues: [
+        { value: "rdonly" },
+        { value: "noexec" },
+        { value: "nosuid" },
+        { value: "nobrowse" },
+        { value: "noowners" },
+        { value: "nodev" },
+        { value: "async" },
+        { value: "-j" },
+      ],
+      enableIf: (data) => data.RemovableMediaAction === "Remount",
+    },
+    {
+      key: "EncryptedRemovableMediaAction",
+      description:
+        "Action for encrypted removable media. If unset, encrypted volumes use the baseline policy.",
+      type: "string",
+      syncConfigurable: true,
+      possibleValues: [
+        { value: "Allow" },
+        { value: "Block" },
+        { value: "Remount" },
+      ],
+    },
+    {
+      key: "EncryptedRemovableMediaRemountFlags",
+      description:
+        "Array of mount flag arguments for encrypted removable media when \`EncryptedRemovableMediaAction\` is Remount.",
+      type: "string",
+      syncConfigurable: true,
+      repeated: true,
+      possibleValues: [
+        { value: "rdonly" },
+        { value: "noexec" },
+        { value: "nosuid" },
+        { value: "nobrowse" },
+        { value: "noowners" },
+        { value: "nodev" },
+        { value: "async" },
+        { value: "-j" },
+      ],
+      enableIf: (data) => data.EncryptedRemovableMediaAction === "Remount",
+    },
+    {
       key: "OnStartUSBOptions",
-      description: `If set, defines the action that should be taken on existing USB mounts when Santa starts up.
+      description: `If set, defines the action that should be taken on existing Removable Media (e.g. USB device) mounts when Santa starts up.
 
 **Note**: “remounts” are implemented by first unmounting and then mounting the device again). Existing mounts with
-mount flags that are a superset of \`RemountUSBMode\` are unaffected and left as-is.`,
+mount flags that are a superset of \`RemovableMediaRemountFlags\` or \`EncryptedRemovableMediaRemountFlags\` are unaffected and left as-is.`,
       type: "string",
       syncConfigurable: true,
       possibleValues: [
@@ -873,7 +1021,7 @@ thousand static rules working correctly, but we don't recommend using StaticRule
   sync: [
     {
       key: "SyncBaseURL",
-      description: `The base URL of the sync server`,
+      description: `The base URL of the sync server. HTTPS is required unless the host is localhost (localhost, 127.0.0.1, or ::1).`,
       type: "string",
     },
     {

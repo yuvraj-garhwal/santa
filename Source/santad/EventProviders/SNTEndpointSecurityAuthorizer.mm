@@ -1,11 +1,11 @@
 /// Copyright 2022 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -20,12 +20,13 @@
 #include <stdlib.h>
 
 #import "Source/common/BranchPrediction.h"
+#import "Source/common/SNTCachedDecision.h"
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTLogging.h"
+#include "Source/common/es/ESMetricsObserver.h"
+#include "Source/common/es/EnrichedTypes.h"
+#include "Source/common/es/Message.h"
 #include "Source/santad/EventProviders/AuthResultCache.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EnrichedTypes.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/Metrics.h"
 
 using santa::AuthResultCache;
 using santa::EndpointSecurityAPI;
@@ -33,9 +34,10 @@ using santa::EventDisposition;
 using santa::Message;
 
 @interface SNTEndpointSecurityAuthorizer ()
-@property SNTCompilerController *compilerController;
-@property SNTExecutionController *execController;
-@property id<SNTEndpointSecurityProbe> procWatcherProbe;
+@property SNTCompilerController* compilerController;
+@property SNTExecutionController* execController;
+@property NSMutableArray<id<SNTEndpointSecurityProbe>>* probes;
+@property BOOL enabled;
 @end
 
 @implementation SNTEndpointSecurityAuthorizer {
@@ -44,9 +46,9 @@ using santa::Message;
 }
 
 - (instancetype)initWithESAPI:(std::shared_ptr<EndpointSecurityAPI>)esApi
-                      metrics:(std::shared_ptr<santa::Metrics>)metrics
-               execController:(SNTExecutionController *)execController
-           compilerController:(SNTCompilerController *)compilerController
+                      metrics:(std::shared_ptr<santa::ESMetricsObserver>)metrics
+               execController:(SNTExecutionController*)execController
+           compilerController:(SNTCompilerController*)compilerController
               authResultCache:(std::shared_ptr<AuthResultCache>)authResultCache
                     ttyWriter:(std::shared_ptr<santa::TTYWriter>)ttyWriter {
   self = [super initWithESAPI:std::move(esApi)
@@ -58,16 +60,18 @@ using santa::Message;
     _authResultCache = authResultCache;
     _ttyWriter = std::move(ttyWriter);
 
+    _probes = [NSMutableArray array];
+
     [self establishClientOrDie];
   }
   return self;
 }
 
-- (NSString *)description {
+- (NSString*)description {
   return @"Authorizer";
 }
 
-- (bool)respondToMessage:(const santa::Message &)msg
+- (bool)respondToMessage:(const santa::Message&)msg
           withAuthResult:(es_auth_result_t)result
        forcePreventCache:(BOOL)forcePreventCache {
   // Don't let the ES framework cache DENY results. Santa only flushes ES cache
@@ -77,8 +81,8 @@ using santa::Message;
   // DENY results. The caller may also prevent caching if it has reason to so.
   bool cacheable = (result == ES_AUTH_RESULT_ALLOW) && !forcePreventCache;
 
-  if (self.procWatcherProbe) {
-    santa::ProbeInterest interest = [self.procWatcherProbe probeInterest:msg];
+  for (id<SNTEndpointSecurityProbe> probe in self.probes) {
+    santa::ProbeInterest interest = [probe probeInterest:msg];
 
     // Prevent caching if a probe is interested in the process. But don't re-enable
     // caching if it was already previously disabled.
@@ -102,10 +106,13 @@ using santa::Message;
     return;
   }
 
-  const es_process_t *targetProc = msg->event.exec.target;
+  const es_process_t* targetProc = msg->event.exec.target;
+
+  SNTCachedDecision* cd = nil;
 
   while (true) {
-    SNTAction returnAction = self->_authResultCache->CheckCache(targetProc->executable);
+    santa::CachedAuthResult cacheEntry = self->_authResultCache->CheckCache(targetProc->executable);
+    SNTAction returnAction = cacheEntry.action;
     if (RESPONSE_VALID(returnAction)) {
       es_auth_result_t authResult = ES_AUTH_RESULT_DENY;
 
@@ -123,6 +130,12 @@ using santa::Message;
            forcePreventCache:(returnAction == SNTActionRespondAllowCompiler)];
 
       return;
+    } else if (returnAction == SNTActionRespondAllowNoCache) {
+      // Cache hit — we have pre-computed identity data but need to re-evaluate policy.
+      cd = cacheEntry.cached_decision;
+      // Remove the entry so we can transition through RequestBinary for re-evaluation.
+      self->_authResultCache->RemoveFromCache(targetProc->executable);
+      break;
     } else if (returnAction == SNTActionRespondHold) {
       _ttyWriter->Write(
           targetProc,
@@ -152,17 +165,18 @@ using santa::Message;
   self->_authResultCache->AddToCache(targetProc->executable, SNTActionRequestBinary);
 
   [self.execController validateExecEvent:msg
-                              postAction:^bool(SNTAction action) {
-                                return [self postAction:action forMessage:msg];
+                          cachedDecision:cd
+                              postAction:^bool(SNTAction action, SNTCachedDecision* cd) {
+                                return [self postAction:action forMessage:msg withDecision:cd];
                               }];
 }
 
-- (void)handleMessage:(Message &&)esMsg
+- (void)handleMessage:(Message&&)esMsg
     recordEventMetrics:(void (^)(EventDisposition))recordEventMetrics {
   switch (esMsg->event_type) {
     case ES_EVENT_TYPE_AUTH_EXEC:
       if (![self.execController synchronousShouldProcessExecEvent:esMsg]) {
-        [self postAction:SNTActionRespondDeny forMessage:esMsg];
+        [self postAction:SNTActionRespondDeny forMessage:esMsg withDecision:nil];
         recordEventMetrics(EventDisposition::kDropped);
         return;
       }
@@ -188,7 +202,9 @@ using santa::Message;
                }];
 }
 
-- (bool)postAction:(SNTAction)action forMessage:(const Message &)esMsg {
+- (bool)postAction:(SNTAction)action
+        forMessage:(const Message&)esMsg
+      withDecision:(SNTCachedDecision*)cd {
   es_auth_result_t authResult;
   bool cacheable = true;
 
@@ -209,12 +225,12 @@ using santa::Message;
       authResult = ES_AUTH_RESULT_ALLOW;
       break;
     case SNTActionRespondAllowNoCache:
-      // Do not cache when the action is SNTActionRespondAllowNoCache because this
-      // implies a CEL evaluation was performed and used per-process data to make
-      // its decision.
+      // Do not cache in the ES framework when the action is SNTActionRespondAllowNoCache
+      // because this implies a CEL evaluation was performed and used per-process data
+      // to make its decision. However, we do cache the decision in the AuthResultCache
+      // so that subsequent executions can skip expensive identity computation.
       cacheable = false;
       authResult = ES_AUTH_RESULT_ALLOW;
-      self->_authResultCache->RemoveFromCache(esMsg->event.exec.target->executable);
       break;
     case SNTActionRespondAllow: authResult = ES_AUTH_RESULT_ALLOW; break;
     case SNTActionRespondDeny: authResult = ES_AUTH_RESULT_DENY; break;
@@ -229,7 +245,7 @@ using santa::Message;
       [NSException raise:@"Invalid post action" format:@"Invalid post action: %ld", action];
   }
 
-  self->_authResultCache->AddToCache(esMsg->event.exec.target->executable, action);
+  self->_authResultCache->AddToCache(esMsg->event.exec.target->executable, action, cd);
 
   if (action != SNTActionHoldAllowed && action != SNTActionHoldDenied) {
     return [self respondToMessage:esMsg withAuthResult:authResult forcePreventCache:!cacheable];
@@ -239,14 +255,23 @@ using santa::Message;
 }
 
 - (void)enable {
+  self.enabled = YES;
   [super subscribeAndClearCache:{
                                     ES_EVENT_TYPE_AUTH_EXEC,
                                     ES_EVENT_TYPE_AUTH_PROC_SUSPEND_RESUME,
   }];
 }
 
-- (void)registerAuthExecProbe:(id<SNTEndpointSecurityProbe>)watcher {
-  self.procWatcherProbe = watcher;
+- (void)registerAuthExecProbe:(id<SNTEndpointSecurityProbe>)probe {
+  if (self.enabled) {
+    // This is a programming error. Bail.
+    [NSException raise:@"Probe registration error"
+                format:@"Cannot register probes after authorizer is enabled"];
+  }
+
+  @synchronized(self) {
+    [self.probes addObject:probe];
+  }
 }
 
 @end

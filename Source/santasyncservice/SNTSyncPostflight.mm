@@ -5,13 +5,13 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import "Source/santasyncservice/SNTSyncPostflight.h"
 
@@ -28,7 +28,7 @@
 namespace {
 
 template <bool IsV2>
-BOOL Postflight(SNTSyncPostflight *self) {
+BOOL Postflight(SNTSyncPostflight* self) {
   using Traits = santa::ProtoTraits<IsV2>;
   google::protobuf::Arena arena;
   auto req = google::protobuf::Arena::Create<typename Traits::PostflightRequestT>(&arena);
@@ -49,7 +49,7 @@ BOOL Postflight(SNTSyncPostflight *self) {
   }
 
   id<SNTDaemonControlXPC> rop = [self.daemonConn synchronousRemoteObjectProxy];
-  [rop databaseRulesHash:^(NSString *execRulesHash, NSString *faaRulesHash) {
+  [rop databaseRulesHash:^(NSString* execRulesHash, NSString* faaRulesHash) {
     req->set_rules_hash(santa::NSStringToUTF8String(execRulesHash));
     if constexpr (IsV2) {
       req->set_file_access_rules_hash(santa::NSStringToUTF8String(faaRulesHash));
@@ -69,8 +69,8 @@ BOOL Postflight(SNTSyncPostflight *self) {
 
 @implementation SNTSyncPostflight
 
-- (NSURL *)stageURL {
-  NSString *stageName = [@"postflight" stringByAppendingFormat:@"/%@", self.syncState.machineID];
+- (NSURL*)stageURL {
+  NSString* stageName = [@"postflight" stringByAppendingFormat:@"/%@", self.syncState.machineID];
   return [NSURL URLWithString:stageName relativeToURL:self.syncState.syncBaseURL];
 }
 

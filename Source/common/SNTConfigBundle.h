@@ -16,32 +16,51 @@
 
 #import "Source/common/SNTCommonEnums.h"
 
+@class SNTCELFallbackRule;
 @class SNTExportConfiguration;
 @class SNTModeTransition;
+@class SNTSyncNetworkExtensionSettings;
 
 @interface SNTConfigBundle : NSObject <NSSecureCoding>
 
 /// If the value for the backing property was set, the given block will be called.
 - (void)clientMode:(void (^)(SNTClientMode))block;
 - (void)syncType:(void (^)(SNTSyncType))block;
-- (void)allowlistRegex:(void (^)(NSString *))block;
-- (void)blocklistRegex:(void (^)(NSString *))block;
-- (void)blockUSBMount:(void (^)(BOOL))block;
-- (void)remountUSBMode:(void (^)(NSArray *))block;
+- (void)allowlistRegex:(void (^)(NSString*))block;
+- (void)blocklistRegex:(void (^)(NSString*))block;
+- (void)removableMediaAction:(void (^)(NSString*))block;
+- (void)removableMediaRemountFlags:(void (^)(NSArray<NSString*>*))block;
+- (void)encryptedRemovableMediaAction:(void (^)(NSString*))block;
+- (void)encryptedRemovableMediaRemountFlags:(void (^)(NSArray<NSString*>*))block;
 - (void)blockNetworkMount:(void (^)(BOOL))block;
-- (void)bannedNetworkMountBlockMessage:(void (^)(NSString *))block;
-- (void)allowedNetworkMountHosts:(void (^)(NSArray<NSString *> *))block;
+- (void)bannedNetworkMountBlockMessage:(void (^)(NSString*))block;
+- (void)allowedNetworkMountHosts:(void (^)(NSArray<NSString*>*))block;
 - (void)enableBundles:(void (^)(BOOL))block;
 - (void)enableTransitiveRules:(void (^)(BOOL))block;
 - (void)enableAllEventUpload:(void (^)(BOOL))block;
 - (void)disableUnknownEventUpload:(void (^)(BOOL))block;
-- (void)overrideFileAccessAction:(void (^)(NSString *))block;
-- (void)exportConfiguration:(void (^)(SNTExportConfiguration *))block;
-- (void)fullSyncLastSuccess:(void (^)(NSDate *))block;
-- (void)ruleSyncLastSuccess:(void (^)(NSDate *))block;
-- (void)modeTransition:(void (^)(SNTModeTransition *))block;
-- (void)eventDetailURL:(void (^)(NSString *))block;
-- (void)eventDetailText:(void (^)(NSString *))block;
+- (void)overrideFileAccessAction:(void (^)(NSString*))block;
+- (void)exportConfiguration:(void (^)(SNTExportConfiguration*))block;
+- (void)fullSyncLastSuccess:(void (^)(NSDate*))block;
+- (void)ruleSyncLastSuccess:(void (^)(NSDate*))block;
+- (void)modeTransition:(void (^)(SNTModeTransition*))block;
+- (void)eventDetailURL:(void (^)(NSString*))block;
+- (void)eventDetailText:(void (^)(NSString*))block;
+- (void)fileAccessEventDetailURL:(void (^)(NSString*))block;
+- (void)fileAccessEventDetailText:(void (^)(NSString*))block;
 - (void)enableNotificationSilences:(void (^)(BOOL))block;
+- (void)networkExtensionSettings:(void (^)(SNTSyncNetworkExtensionSettings*))block;
+- (void)pushTokenChain:(void (^)(NSArray<NSString*>*))block;
+- (void)telemetryFilterExpressions:(void (^)(NSArray<NSString*>*))block;
+- (void)celFallbackRules:(void (^)(NSArray<SNTCELFallbackRule*>*))block;
+- (void)fullSyncInterval:(void (^)(NSUInteger))block;
+- (void)pushNotificationsFullSyncInterval:(void (^)(NSUInteger))block;
+
+///
+///  When set, signals the daemon to clear persisted sync state before
+///  applying the rest of the bundle. Set only by PostflightConfigBundle
+///  when the in-flight sync was Clean or CleanAll.
+///
+- (void)clearSyncStateBeforeApply:(void (^)(BOOL))block;
 
 @end

@@ -24,87 +24,88 @@
 #import "Source/common/SNTXPCMetricServiceInterface.h"
 #import "Source/santad/SNTApplicationCoreMetrics.h"
 
-static NSString *const kProcessorAuthorizer = @"Authorizer";
-static NSString *const kProcessorDeviceManager = @"DeviceManager";
-static NSString *const kProcessorRecorder = @"Recorder";
-static NSString *const kProcessorTamperResistance = @"TamperResistance";
-static NSString *const kProcessorDataFileAccessAuthorizer = @"DataFileAccessAuthorizer";
-static NSString *const kProcessorProcessFileAccessAuthorizer = @"ProcessFileAccessAuthorizer";
+static NSString* const kProcessorAuthorizer = @"Authorizer";
+static NSString* const kProcessorDeviceManager = @"DeviceManager";
+static NSString* const kProcessorRecorder = @"Recorder";
+static NSString* const kProcessorTamperResistance = @"TamperResistance";
+static NSString* const kProcessorDataFileAccessAuthorizer = @"DataFileAccessAuthorizer";
+static NSString* const kProcessorProcessFileAccessAuthorizer = @"ProcessFileAccessAuthorizer";
 
-static NSString *const kEventTypeAuthClone = @"AuthClone";
-static NSString *const kEventTypeAuthCopyfile = @"AuthCopyfile";
-static NSString *const kEventTypeAuthCreate = @"AuthCreate";
-static NSString *const kEventTypeAuthExchangedata = @"AuthExchangedata";
-static NSString *const kEventTypeAuthExec = @"AuthExec";
-static NSString *const kEventTypeAuthKextload = @"AuthKextload";
-static NSString *const kEventTypeAuthLink = @"AuthLink";
-static NSString *const kEventTypeAuthMount = @"AuthMount";
-static NSString *const kEventTypeAuthOpen = @"AuthOpen";
-static NSString *const kEventTypeAuthRemount = @"AuthRemount";
-static NSString *const kEventTypeAuthRename = @"AuthRename";
-static NSString *const kEventTypeAuthSignal = @"AuthSignal";
-static NSString *const kEventTypeAuthProcSuspendResume = @"AuthProcSuspendResume";
-static NSString *const kEventTypeAuthTruncate = @"AuthTruncate";
-static NSString *const kEventTypeAuthUnlink = @"AuthUnlink";
-static NSString *const kEventTypeNotifyClone = @"NotifyClone";
-static NSString *const kEventTypeNotifyClose = @"NotifyClose";
-static NSString *const kEventTypeNotifyCodesigningInvalidated = @"NotifyCodesigningInvalidated";
-static NSString *const kEventTypeNotifyCopyfile = @"NotifyCopyfile";
-static NSString *const kEventTypeNotifyExchangedata = @"NotifyExchangedata";
-static NSString *const kEventTypeNotifyExec = @"NotifyExec";
-static NSString *const kEventTypeNotifyExit = @"NotifyExit";
-static NSString *const kEventTypeNotifyFork = @"NotifyFork";
-static NSString *const kEventTypeNotifyLink = @"NotifyLink";
-static NSString *const kEventTypeNotifyRename = @"NotifyRename";
-static NSString *const kEventTypeNotifyUnlink = @"NotifyUnlink";
-static NSString *const kEventTypeNotifyUnmount = @"NotifyUnmount";
-static NSString *const kPseudoEventTypeGlobal = @"Global";
-static NSString *const kEventTypeNotifyAuthentication = @"NotifyAuthentication";
-static NSString *const kEventTypeNotifyLoginLogin = @"NotifyLoginLogin";
-static NSString *const kEventTypeNotifyLoginLogout = @"NotifyLoginLogout";
-static NSString *const kEventTypeNotifyLWSessionLogin = @"NotifyLWSessionLogin";
-static NSString *const kEventTypeNotifyLWSessionLogout = @"NotifyLWSessionLogout";
-static NSString *const kEventTypeNotifyLWSessionLock = @"NotifyLWSessionLock";
-static NSString *const kEventTypeNotifyLWSessionUnlock = @"NotifyLWSessionUnlock";
-static NSString *const kEventTypeNotifyScreensharingAttach = @"NotifyScreensharingAttach";
-static NSString *const kEventTypeNotifyScreensharingDetach = @"NotifyScreensharingDetach";
-static NSString *const kEventTypeNotifyOpenSSHLogin = @"NotifyOpenSSHLogin";
-static NSString *const kEventTypeNotifyOpenSSHLogout = @"NotifyOpenSSHLogout";
-static NSString *const kEventTypeNotifyLaunchItemAdd = @"NotifyLaunchItemAdd";
-static NSString *const kEventTypeNotifyLaunchItemRemove = @"NotifyLaunchItemRemove";
-static NSString *const kEventTypeNotifyXProtectDetected = @"NotifyXProtectDetected";
-static NSString *const kEventTypeNotifyXProtectRemediated = @"NotifyXProtectRemediated";
+static NSString* const kEventTypeAuthClone = @"AuthClone";
+static NSString* const kEventTypeAuthCopyfile = @"AuthCopyfile";
+static NSString* const kEventTypeAuthCreate = @"AuthCreate";
+static NSString* const kEventTypeAuthExchangedata = @"AuthExchangedata";
+static NSString* const kEventTypeAuthExec = @"AuthExec";
+static NSString* const kEventTypeAuthKextload = @"AuthKextload";
+static NSString* const kEventTypeAuthLink = @"AuthLink";
+static NSString* const kEventTypeAuthMount = @"AuthMount";
+static NSString* const kEventTypeAuthOpen = @"AuthOpen";
+static NSString* const kEventTypeAuthRemount = @"AuthRemount";
+static NSString* const kEventTypeAuthRename = @"AuthRename";
+static NSString* const kEventTypeAuthSignal = @"AuthSignal";
+static NSString* const kEventTypeAuthProcSuspendResume = @"AuthProcSuspendResume";
+static NSString* const kEventTypeAuthTruncate = @"AuthTruncate";
+static NSString* const kEventTypeAuthUnlink = @"AuthUnlink";
+static NSString* const kEventTypeNotifyClone = @"NotifyClone";
+static NSString* const kEventTypeNotifyClose = @"NotifyClose";
+static NSString* const kEventTypeNotifyCodesigningInvalidated = @"NotifyCodesigningInvalidated";
+static NSString* const kEventTypeNotifyCopyfile = @"NotifyCopyfile";
+static NSString* const kEventTypeNotifyExchangedata = @"NotifyExchangedata";
+static NSString* const kEventTypeNotifyExec = @"NotifyExec";
+static NSString* const kEventTypeNotifyExit = @"NotifyExit";
+static NSString* const kEventTypeNotifyFork = @"NotifyFork";
+static NSString* const kEventTypeNotifyLink = @"NotifyLink";
+static NSString* const kEventTypeNotifyRename = @"NotifyRename";
+static NSString* const kEventTypeNotifyUnlink = @"NotifyUnlink";
+static NSString* const kEventTypeNotifyUnmount = @"NotifyUnmount";
+static NSString* const kPseudoEventTypeGlobal = @"Global";
+static NSString* const kEventTypeNotifyAuthentication = @"NotifyAuthentication";
+static NSString* const kEventTypeNotifyLoginLogin = @"NotifyLoginLogin";
+static NSString* const kEventTypeNotifyLoginLogout = @"NotifyLoginLogout";
+static NSString* const kEventTypeNotifyLWSessionLogin = @"NotifyLWSessionLogin";
+static NSString* const kEventTypeNotifyLWSessionLogout = @"NotifyLWSessionLogout";
+static NSString* const kEventTypeNotifyLWSessionLock = @"NotifyLWSessionLock";
+static NSString* const kEventTypeNotifyLWSessionUnlock = @"NotifyLWSessionUnlock";
+static NSString* const kEventTypeNotifyScreensharingAttach = @"NotifyScreensharingAttach";
+static NSString* const kEventTypeNotifyScreensharingDetach = @"NotifyScreensharingDetach";
+static NSString* const kEventTypeNotifyOpenSSHLogin = @"NotifyOpenSSHLogin";
+static NSString* const kEventTypeNotifyOpenSSHLogout = @"NotifyOpenSSHLogout";
+static NSString* const kEventTypeNotifyLaunchItemAdd = @"NotifyLaunchItemAdd";
+static NSString* const kEventTypeNotifyLaunchItemRemove = @"NotifyLaunchItemRemove";
+static NSString* const kEventTypeNotifyXProtectDetected = @"NotifyXProtectDetected";
+static NSString* const kEventTypeNotifyXProtectRemediated = @"NotifyXProtectRemediated";
+static NSString* const kEventTypeNotifyProcSuspendResume = @"NotifyProcSuspendResume";
 #if HAVE_MACOS_15
-static NSString *const kEventTypeNotifyGatekeeperOverride = @"NotifyGatekeeperOverride";
+static NSString* const kEventTypeNotifyGatekeeperOverride = @"NotifyGatekeeperOverride";
 #endif  // HAVE_MACOS_15
 #if HAVE_MACOS_15_4
-static NSString *const kEventTypeNotifyTCCModification = @"NotifyTCCModification";
+static NSString* const kEventTypeNotifyTCCModification = @"NotifyTCCModification";
 #endif  // HAVE_MACOS_15_4
 
-static NSString *const kEventDispositionDropped = @"Dropped";
-static NSString *const kEventDispositionProcessed = @"Processed";
+static NSString* const kEventDispositionDropped = @"Dropped";
+static NSString* const kEventDispositionProcessed = @"Processed";
 
-static NSString *const kStatChangeStepNoChange = @"NoChange";
-static NSString *const kStatChangeStepMessageCreate = @"MessageCreate";
-static NSString *const kStatChangeStepCodesignValidation = @"CodesignValidation";
+static NSString* const kStatChangeStepNoChange = @"NoChange";
+static NSString* const kStatChangeStepMessageCreate = @"MessageCreate";
+static NSString* const kStatChangeStepCodesignValidation = @"CodesignValidation";
 
-static NSString *const kStatResultOK = @"OK";
-static NSString *const kStatResultStatError = @"StatError";
-static NSString *const kStatResultDevnoInodeMismatch = @"DevnoInodeMismatch";
+static NSString* const kStatResultOK = @"OK";
+static NSString* const kStatResultStatError = @"StatError";
+static NSString* const kStatResultDevnoInodeMismatch = @"DevnoInodeMismatch";
 
 // Compat values
-static NSString *const kFileAccessMetricStatusOK = @"OK";
-static NSString *const kFileAccessMetricStatusBlockedUser = @"BLOCKED_USER";
+static NSString* const kFileAccessMetricStatusOK = @"OK";
+static NSString* const kFileAccessMetricStatusBlockedUser = @"BLOCKED_USER";
 
-static NSString *const kFileAccessPolicyDecisionDenied = @"Denied";
-static NSString *const kFileAccessPolicyDecisionDeniedInvalidSignature = @"Denied";
-static NSString *const kFileAccessPolicyDecisionAllowedAuditOnly = @"AllowedAuditOnly";
+static NSString* const kFileAccessPolicyDecisionDenied = @"Denied";
+static NSString* const kFileAccessPolicyDecisionDeniedInvalidSignature = @"Denied";
+static NSString* const kFileAccessPolicyDecisionAllowedAuditOnly = @"AllowedAuditOnly";
 
-static NSString *const kFileAccessMetricsAccessType = @"access";
+static NSString* const kFileAccessMetricsAccessType = @"access";
 
 namespace santa {
 
-NSString *const ProcessorToString(Processor processor) {
+NSString* const ProcessorToString(Processor processor) {
   switch (processor) {
     case Processor::kAuthorizer: return kProcessorAuthorizer;
     case Processor::kDeviceManager: return kProcessorDeviceManager;
@@ -119,7 +120,7 @@ NSString *const ProcessorToString(Processor processor) {
   }
 }
 
-NSString *const EventTypeToString(es_event_type_t eventType) {
+NSString* const EventTypeToString(es_event_type_t eventType) {
   switch (eventType) {
     case ES_EVENT_TYPE_AUTH_CLONE: return kEventTypeAuthClone;
     case ES_EVENT_TYPE_AUTH_COPYFILE: return kEventTypeAuthCopyfile;
@@ -163,6 +164,7 @@ NSString *const EventTypeToString(es_event_type_t eventType) {
     case ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_REMOVE: return kEventTypeNotifyLaunchItemRemove;
     case ES_EVENT_TYPE_NOTIFY_XP_MALWARE_DETECTED: return kEventTypeNotifyXProtectDetected;
     case ES_EVENT_TYPE_NOTIFY_XP_MALWARE_REMEDIATED: return kEventTypeNotifyXProtectRemediated;
+    case ES_EVENT_TYPE_NOTIFY_PROC_SUSPEND_RESUME: return kEventTypeNotifyProcSuspendResume;
 #if HAVE_MACOS_15
     case ES_EVENT_TYPE_NOTIFY_GATEKEEPER_USER_OVERRIDE: return kEventTypeNotifyGatekeeperOverride;
 #endif  // HAVE_MACOS_15
@@ -176,7 +178,7 @@ NSString *const EventTypeToString(es_event_type_t eventType) {
   }
 }
 
-NSString *const EventDispositionToString(EventDisposition d) {
+NSString* const EventDispositionToString(EventDisposition d) {
   switch (d) {
     case EventDisposition::kDropped: return kEventDispositionDropped;
     case EventDisposition::kProcessed: return kEventDispositionProcessed;
@@ -187,7 +189,7 @@ NSString *const EventDispositionToString(EventDisposition d) {
   }
 }
 
-NSString *const FileAccessMetricStatusToString(FileAccessMetricStatus status) {
+NSString* const FileAccessMetricStatusToString(FileAccessMetricStatus status) {
   switch (status) {
     case FileAccessMetricStatus::kOK: return kFileAccessMetricStatusOK;
     case FileAccessMetricStatus::kBlockedUser: return kFileAccessMetricStatusBlockedUser;
@@ -198,7 +200,7 @@ NSString *const FileAccessMetricStatusToString(FileAccessMetricStatus status) {
   }
 }
 
-NSString *const FileAccessPolicyDecisionToString(FileAccessPolicyDecision decision) {
+NSString* const FileAccessPolicyDecisionToString(FileAccessPolicyDecision decision) {
   switch (decision) {
     case FileAccessPolicyDecision::kDenied: return kFileAccessPolicyDecisionDenied;
     case FileAccessPolicyDecision::kDeniedInvalidSignature:
@@ -213,42 +215,42 @@ NSString *const FileAccessPolicyDecisionToString(FileAccessPolicyDecision decisi
   }
 }
 
-std::shared_ptr<Metrics> Metrics::Create(SNTMetricSet *metric_set, uint64_t interval) {
+std::shared_ptr<Metrics> Metrics::Create(SNTMetricSet* metric_set, uint64_t interval) {
   dispatch_queue_t q = dispatch_queue_create("com.northpolesec.santa.santametricsservice.q",
                                              DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL);
 
   dispatch_source_t timer_source = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
 
-  SNTMetricInt64Gauge *event_processing_times =
+  SNTMetricInt64Gauge* event_processing_times =
       [metric_set int64GaugeWithName:@"/santa/event_processing_time"
                           fieldNames:@[ @"Processor", @"Event" ]
                             helpText:@"Time to process various event types by each processor"];
 
-  SNTMetricCounter *event_counts =
+  SNTMetricCounter* event_counts =
       [metric_set counterWithName:@"/santa/event_count"
                        fieldNames:@[ @"Processor", @"Event", @"Disposition" ]
                          helpText:@"Events received and processed by each processor"];
 
-  SNTMetricCounter *rate_limit_counts =
+  SNTMetricCounter* rate_limit_counts =
       [metric_set counterWithName:@"/santa/rate_limit_count"
                        fieldNames:@[]
                          helpText:@"Number of FAA events rate limited"];
 
-  SNTMetricCounter *faa_event_counts = [metric_set
+  SNTMetricCounter* faa_event_counts = [metric_set
       counterWithName:@"/santa/file_access_authorizer/log/count"
            fieldNames:@[
              @"config_version", @"access_type", @"rule_id", @"status", @"operation", @"decision"
            ]
              helpText:@"Count of times a log is emitted from the File Access Authorizer client"];
 
-  SNTMetricCounter *drop_counts =
+  SNTMetricCounter* drop_counts =
       [metric_set counterWithName:@"/santa/event_drop_count"
                        fieldNames:@[ @"Processor", @"Event" ]
                          helpText:@"Count of the number of drops for each event"];
 
   std::shared_ptr<Metrics> metrics = std::make_shared<Metrics>(
       q, timer_source, interval, event_processing_times, event_counts, rate_limit_counts,
-      faa_event_counts, drop_counts, metric_set, ^(Metrics *metrics) {
+      faa_event_counts, drop_counts, metric_set, ^(Metrics* metrics) {
         SNTRegisterCoreMetrics();
         metrics->EstablishConnection();
       });
@@ -267,10 +269,10 @@ std::shared_ptr<Metrics> Metrics::Create(SNTMetricSet *metric_set, uint64_t inte
 }
 
 Metrics::Metrics(dispatch_queue_t q, dispatch_source_t timer_source, uint64_t interval,
-                 SNTMetricInt64Gauge *event_processing_times, SNTMetricCounter *event_counts,
-                 SNTMetricCounter *rate_limit_counts, SNTMetricCounter *faa_event_counts,
-                 SNTMetricCounter *drop_counts, SNTMetricSet *metric_set,
-                 void (^run_on_first_start)(Metrics *))
+                 SNTMetricInt64Gauge* event_processing_times, SNTMetricCounter* event_counts,
+                 SNTMetricCounter* rate_limit_counts, SNTMetricCounter* faa_event_counts,
+                 SNTMetricCounter* drop_counts, SNTMetricSet* metric_set,
+                 void (^run_on_first_start)(Metrics*))
     : q_(q),
       timer_source_(timer_source),
       interval_(interval),
@@ -289,6 +291,10 @@ Metrics::Metrics(dispatch_queue_t q, dispatch_source_t timer_source, uint64_t in
 }
 
 Metrics::~Metrics() {
+  // Drain pending async metric updates before destroying member state
+  dispatch_sync(events_q_, ^{
+                });
+
   if (!running_) {
     // The timer_source_ must be resumed to ensure it has a proper retain count before being
     // destroyed. Additionally, it should first be cancelled to ensure the timer isn't ever fired
@@ -299,7 +305,7 @@ Metrics::~Metrics() {
 }
 
 void Metrics::EstablishConnection() {
-  MOLXPCConnection *metrics_connection = [SNTXPCMetricServiceInterface configuredConnection];
+  MOLXPCConnection* metrics_connection = [SNTXPCMetricServiceInterface configuredConnection];
   metrics_connection.invalidationHandler = ^{
     dispatch_sync(dispatch_get_main_queue(), ^{
       LOGW(@"Metrics service connection invalidated. Reconnecting...");
@@ -316,25 +322,36 @@ void Metrics::Export() {
   });
 }
 
-void Metrics::ExportSerialized(SNTMetricSet *metric_set) {
+void Metrics::Export(void (^reply)(BOOL)) {
+  dispatch_sync(q_, ^{
+    ExportSerialized(metric_set_, reply);
+  });
+}
+
+void Metrics::ExportSerialized(SNTMetricSet* metric_set) {
   FlushMetrics();
   [[metrics_connection_ remoteObjectProxy] exportForMonitoring:[metric_set export]];
 }
 
+void Metrics::ExportSerialized(SNTMetricSet* metric_set, void (^reply)(BOOL)) {
+  FlushMetrics();
+  [[metrics_connection_ remoteObjectProxy] exportForMonitoring:[metric_set export] reply:reply];
+}
+
 void Metrics::FlushMetrics() {
   dispatch_sync(events_q_, ^{
-    for (const auto &kv : event_counts_cache_) {
-      NSString *processorName = ProcessorToString(std::get<Processor>(kv.first));
-      NSString *eventName = EventTypeToString(std::get<es_event_type_t>(kv.first));
-      NSString *dispositionName = EventDispositionToString(std::get<EventDisposition>(kv.first));
+    for (const auto& kv : event_counts_cache_) {
+      NSString* processorName = ProcessorToString(std::get<Processor>(kv.first));
+      NSString* eventName = EventTypeToString(std::get<es_event_type_t>(kv.first));
+      NSString* dispositionName = EventDispositionToString(std::get<EventDisposition>(kv.first));
 
       [event_counts_ incrementBy:kv.second
                   forFieldValues:@[ processorName, eventName, dispositionName ]];
     }
 
-    for (const auto &kv : event_times_cache_) {
-      NSString *processorName = ProcessorToString(std::get<Processor>(kv.first));
-      NSString *eventName = EventTypeToString(std::get<es_event_type_t>(kv.first));
+    for (const auto& kv : event_times_cache_) {
+      NSString* processorName = ProcessorToString(std::get<Processor>(kv.first));
+      NSString* eventName = EventTypeToString(std::get<es_event_type_t>(kv.first));
 
       [event_processing_times_ set:kv.second forFieldValues:@[ processorName, eventName ]];
     }
@@ -344,12 +361,12 @@ void Metrics::FlushMetrics() {
     [rate_limit_counts_ incrementBy:rate_limit_counts_cache_.exchange(0, std::memory_order_relaxed)
                      forFieldValues:@[]];
 
-    for (const auto &kv : faa_event_counts_cache_) {
-      NSString *policyVersion = @(std::get<0>(kv.first).c_str());  // FileAccessMetricsPolicyVersion
-      NSString *policyName = @(std::get<1>(kv.first).c_str());     // FileAccessMetricsPolicyName
-      NSString *eventName = EventTypeToString(std::get<es_event_type_t>(kv.first));
-      NSString *status = FileAccessMetricStatusToString(std::get<FileAccessMetricStatus>(kv.first));
-      NSString *decision =
+    for (const auto& kv : faa_event_counts_cache_) {
+      NSString* policyVersion = @(std::get<0>(kv.first).c_str());  // FileAccessMetricsPolicyVersion
+      NSString* policyName = @(std::get<1>(kv.first).c_str());     // FileAccessMetricsPolicyName
+      NSString* eventName = EventTypeToString(std::get<es_event_type_t>(kv.first));
+      NSString* status = FileAccessMetricStatusToString(std::get<FileAccessMetricStatus>(kv.first));
+      NSString* decision =
           FileAccessPolicyDecisionToString(std::get<FileAccessPolicyDecision>(kv.first));
 
       [faa_event_counts_
@@ -359,10 +376,10 @@ void Metrics::FlushMetrics() {
           ]];
     }
 
-    for (auto &[key, stats] : drop_cache_) {
+    for (auto& [key, stats] : drop_cache_) {
       if (stats.drops > 0) {
-        NSString *processorName = ProcessorToString(std::get<Processor>(key));
-        NSString *eventName = EventTypeToString(std::get<es_event_type_t>(key));
+        NSString* processorName = ProcessorToString(std::get<Processor>(key));
+        NSString* eventName = EventTypeToString(std::get<es_event_type_t>(key));
 
         [drop_counts_ incrementBy:stats.drops forFieldValues:@[ processorName, eventName ]];
 
@@ -419,17 +436,18 @@ void Metrics::StopPoll() {
   });
 }
 
-void Metrics::SetEventMetrics(Processor processor, EventDisposition event_disposition,
-                              int64_t nanos, const santa::Message &msg) {
-  dispatch_sync(events_q_, ^{
-    event_counts_cache_[EventCountTuple{processor, msg->event_type, event_disposition}]++;
-    event_times_cache_[EventTimesTuple{processor, msg->event_type}] = nanos;
+void Metrics::SetEventMetrics(Processor processor, EventDisposition disposition, int64_t nanos,
+                              es_event_type_t event_type) {
+  dispatch_async(events_q_, ^{
+    event_counts_cache_[EventCountTuple{processor, event_type, disposition}]++;
+    event_times_cache_[EventTimesTuple{processor, event_type}] = nanos;
   });
 }
 
-void Metrics::UpdateEventStats(Processor processor, const es_message_t *msg) {
-  dispatch_sync(events_q_, ^{
-    EventStatsTuple event_stats_key{processor, msg->event_type};
+void Metrics::UpdateEventStats(Processor processor, es_event_type_t event_type, uint64_t seq_num,
+                               uint64_t global_seq_num) {
+  dispatch_async(events_q_, ^{
+    EventStatsTuple event_stats_key{processor, event_type};
     // NB: Using the invalid event type ES_EVENT_TYPE_LAST to store drop counts
     // based on the global sequence number.
     EventStatsTuple global_stats_key{processor, ES_EVENT_TYPE_LAST};
@@ -440,26 +458,25 @@ void Metrics::UpdateEventStats(Processor processor, const es_message_t *msg) {
     // Sequence number should always increment by 1.
     // Drops detected if there is a difference between the current sequence
     // number and the expected sequence number
-    int64_t new_event_drops = msg->seq_num - old_event_stats.next_seq_num;
-    int64_t new_global_drops = msg->global_seq_num - old_global_stats.next_seq_num;
+    int64_t new_event_drops = seq_num - old_event_stats.next_seq_num;
+    int64_t new_global_drops = global_seq_num - old_global_stats.next_seq_num;
 
     // Only log one or the other, prefer the event specific log.
     // For higher volume event types, we'll normally see the event-specific log eventually
     // For lower volume event types, we may only see the global drop message
     if (new_event_drops > 0) {
       LOGD(@"Drops detected for client: %@, event: %@, drops: %llu", ProcessorToString(processor),
-           EventTypeToString(msg->event_type), new_event_drops);
+           EventTypeToString(event_type), new_event_drops);
     } else if (new_global_drops > 0) {
       LOGD(@"Drops detected globally for client: %@, drops: %llu", ProcessorToString(processor),
            new_global_drops);
     }
 
-    drop_cache_[event_stats_key] = SequenceStats{.next_seq_num = msg->seq_num + 1,
+    drop_cache_[event_stats_key] = SequenceStats{.next_seq_num = seq_num + 1,
                                                  .drops = old_event_stats.drops + new_event_drops};
 
-    drop_cache_[global_stats_key] =
-        SequenceStats{.next_seq_num = msg->global_seq_num + 1,
-                      .drops = old_global_stats.drops + new_global_drops};
+    drop_cache_[global_stats_key] = SequenceStats{
+        .next_seq_num = global_seq_num + 1, .drops = old_global_stats.drops + new_global_drops};
   });
 }
 
@@ -470,7 +487,7 @@ void Metrics::AddRateLimitingMetrics(int64_t events_rate_limited_count) {
 void Metrics::SetFileAccessEventMetrics(std::string policy_version, std::string rule_name,
                                         FileAccessMetricStatus status, es_event_type_t event_type,
                                         FileAccessPolicyDecision decision) {
-  dispatch_sync(events_q_, ^{
+  dispatch_async(events_q_, ^{
     faa_event_counts_cache_[FileAccessEventCountTuple{
         std::move(policy_version), std::move(rule_name), status, event_type, decision}]++;
   });

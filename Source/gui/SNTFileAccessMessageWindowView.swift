@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -28,6 +28,7 @@ import santa_gui_SNTMessageView
     customURL: NSString?,
     customText: NSString?,
     configState: SNTConfigState,
+    silenceable: Bool,
     uiStateCallback: ((TimeInterval) -> Void)?
   ) -> NSViewController {
     return NSHostingController(
@@ -38,6 +39,7 @@ import santa_gui_SNTMessageView
         customURL: customURL,
         customText: customText as String?,
         configState: configState,
+        silenceable: silenceable,
         uiStateCallback: uiStateCallback
       )
       .frame(minWidth: MAX_OUTER_VIEW_WIDTH, minHeight: MAX_OUTER_VIEW_HEIGHT)
@@ -161,8 +163,8 @@ struct MoreDetailsView: View {
             }
           }
           .buttonStyle(ScalingButtonStyle())
-          .keyboardShortcut(.escape, modifiers: .command)
-          .help("⌘ Esc")
+          .keyboardShortcut(.cancelAction)
+          .help("Esc")
         }
 
         Spacer()
@@ -225,6 +227,7 @@ struct SNTFileAccessMessageWindowView: View {
   let customURL: NSString?
   let customText: String?
   let configState: SNTConfigState
+  let silenceable: Bool
   let uiStateCallback: ((TimeInterval) -> Void)?
 
   @Environment(\.openURL) var openURL
@@ -232,20 +235,31 @@ struct SNTFileAccessMessageWindowView: View {
   @State public var preventFutureNotifications = false
   @State public var preventFutureNotificationPeriod: TimeInterval = NotificationSilencePeriods[0]
 
+  var effectiveURL: NSString? {
+    if let customURL = customURL {
+      return (customURL as String) == "null" ? nil : customURL
+    }
+    return configState.fileAccessEventDetailURL as NSString?
+  }
+
+  var effectiveText: String? {
+    customText ?? configState.fileAccessEventDetailText
+  }
+
   var body: some View {
     SNTMessageView(
       SNTBlockMessage.attributedBlockMessage(for: event, customMessage: customMessage as String?)
     ) {
-      Event(e: event, customURL: customURL, window: window)
+      Event(e: event, customURL: effectiveURL, window: window)
 
       VStack(spacing: 15.0) {
-        if configState.enableNotificationSilences {
+        if configState.enableNotificationSilences && silenceable {
           SNTNotificationSilenceView(silence: $preventFutureNotifications, period: $preventFutureNotificationPeriod)
         }
 
         HStack(spacing: 15.0) {
-          if customURL != nil {
-            OpenEventButton(customText: customText, action: openButton)
+          if effectiveURL != nil {
+            OpenEventButton(customText: effectiveText, action: openButton)
           }
           DismissButton(silence: preventFutureNotifications, action: dismissButton)
         }
@@ -256,7 +270,7 @@ struct SNTFileAccessMessageWindowView: View {
   }
 
   func openButton() {
-    let url = SNTBlockMessage.eventDetailURL(for: event, customURL: customURL as String?)
+    let url = SNTBlockMessage.eventDetailURL(for: event, customURL: effectiveURL as String?)
     window?.close()
     if let url = url {
       openURL(url)

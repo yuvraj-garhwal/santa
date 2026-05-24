@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -16,19 +16,32 @@
 #import "Source/common/SNTConfigurator.h"
 
 #include <sys/stat.h>
+#include <set>
+#include <string>
 
 #include "Source/common/Pinning.h"
 
+#import "Source/common/NKeyTokenValidator.h"
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTExportConfiguration.h"
+#import "Source/common/SNTLiteDetector.h"
 #import "Source/common/SNTLogging.h"
 #import "Source/common/SNTModeTransition.h"
 #import "Source/common/SNTRule.h"
 #import "Source/common/SNTStrengthify.h"
 #import "Source/common/SNTSyncConstants.h"
 #import "Source/common/SNTSystemInfo.h"
+#import "Source/common/faa/WatchItems.h"
+#import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
+
+// Trusted operators authorized to issue account JWTs for sync v2 features.
+static const std::set<std::string> kTrustedNKeys = {
+    "ODMPJXU2TN4ECFQMZZN4AQYXX3XPS5BQSGOZX2F3OGGKNRGGAV6HNOKF",
+    "OAETVI6QW7WZTFUWJFZKIN2YCAEVDMINFIG4S5Y5YOCGSJYSPTNZZJSW",
+};
 
 // Ensures the given object is an NSArray and only contains NSString value types
-static NSArray<NSString *> *EnsureArrayOfStrings(id obj) {
+static NSArray<NSString*>* EnsureArrayOfStrings(id obj) {
   if (![obj isKindOfClass:[NSArray class]]) {
     return nil;
   }
@@ -42,20 +55,40 @@ static NSArray<NSString *> *EnsureArrayOfStrings(id obj) {
   return obj;
 }
 
+static SNTRemovableMediaAction ActionFromString(NSString* action) {
+  if (!action) return SNTRemovableMediaActionAllow;
+  if ([action caseInsensitiveCompare:@"Allow"] == NSOrderedSame) {
+    return SNTRemovableMediaActionAllow;
+  }
+  if ([action caseInsensitiveCompare:@"Block"] == NSOrderedSame) {
+    return SNTRemovableMediaActionBlock;
+  }
+  if ([action caseInsensitiveCompare:@"Remount"] == NSOrderedSame) {
+    return SNTRemovableMediaActionRemount;
+  }
+  LOGW(@"Unrecognized RemovableMediaAction value: %@, defaulting to Allow", action);
+  return SNTRemovableMediaActionAllow;
+}
+
 @interface SNTConfigurator ()
-@property(readonly, nonatomic) NSUserDefaults *defaults;
+@property(readonly, nonatomic) NSUserDefaults* defaults;
 
 /// Keys and expected value types.
-@property(readonly, nonatomic) NSDictionary *syncServerKeyTypes;
-@property(readonly, nonatomic) NSDictionary *forcedConfigKeyTypes;
+@property(readonly, nonatomic) NSDictionary* syncServerKeyTypes;
+@property(readonly, nonatomic) NSDictionary* forcedConfigKeyTypes;
 
 /// Holds the configurations from a sync server and mobileconfig.
-@property(atomic) NSDictionary *syncState;
-@property(atomic) NSMutableDictionary *configState;
-@property(atomic) NSDictionary *state;
+@property(atomic) NSDictionary* syncState;
+@property(atomic) NSMutableDictionary* configState;
+@property(atomic) NSDictionary* state;
 
-@property(readonly, nonatomic) NSString *syncStateFilePath;
-@property(readonly, nonatomic) NSString *stateFilePath;
+/// Working dictionary for an in-progress `performSyncStateBatch:` transaction.
+/// Non-nil only while inside the batch's block. Always accessed on the main
+/// thread, matching the convention enforced by `updateSyncStateForKey:value:`.
+@property(nonatomic) NSMutableDictionary* batchedSyncState;
+
+@property(readonly, nonatomic) NSString* syncStateFilePath;
+@property(readonly, nonatomic) NSString* stateFilePath;
 
 typedef BOOL (^StateFileAccessAuthorizer)(void);
 @property(nonatomic, copy) StateFileAccessAuthorizer syncStateAccessAuthorizerBlock;
@@ -65,167 +98,181 @@ typedef BOOL (^StateFileAccessAuthorizer)(void);
 @property BOOL inTemporaryMonitorMode;
 
 // Internal boot session tracking
-@property(nullable) NSString *lastBootUUID;
+@property(nullable) NSString* lastBootUUID;
 
 @end
 
 @implementation SNTConfigurator
 
 /// The hard-coded path to the sync state file.
-NSString *const kSyncStateFilePath = @"/var/db/santa/sync-state.plist";
+NSString* const kSyncStateFilePath = @"/var/db/santa/sync-state.plist";
 
 /// The hard-coded path to the state file.
-NSString *const kStateFilePath = @"/var/db/santa/state.plist";
-NSString *const kOldStateFilePath = @"/var/db/santa/stats-state.plist";
+NSString* const kStateFilePath = @"/var/db/santa/state.plist";
+NSString* const kOldStateFilePath = @"/var/db/santa/stats-state.plist";
 
 /// Keys associated with the state file.
-static NSString *const kStateStatsKey = @"Stats";
-static NSString *const kStateStatsLastSubmissionAttemptKey = @"LastAttempt";
-static NSString *const kStateStatsLastSubmissionVersionKey = @"LastVersion";
-static NSString *const kStateTempMonitorModeKey = @"TMM";
-static NSString *const kStateLastBootUUIDKey = @"LastBootUUID";
+static NSString* const kStateStatsKey = @"Stats";
+static NSString* const kStateStatsLastSubmissionAttemptKey = @"LastAttempt";
+static NSString* const kStateStatsLastSubmissionVersionKey = @"LastVersion";
+static NSString* const kStateTempMonitorModeKey = @"TMM";
+static NSString* const kStateLastBootUUIDKey = @"LastBootUUID";
 
 /// User defaults key for user override of the menu item enabled setting.
-NSString *const kEnableMenuItemUserOverride = @"EnableMenuItemUserOverride";
+NSString* const kEnableMenuItemUserOverride = @"EnableMenuItemUserOverride";
 
 #ifdef DEBUG
-NSString *const kConfigOverrideFilePath = @"/var/db/santa/config-overrides.plist";
+NSString* const kConfigOverrideFilePath = @"/var/db/santa/config-overrides.plist";
 #endif
 
 /// The domain used by mobileconfig.
 static const CFStringRef kMobileConfigDomain = CFSTR("com.northpolesec.santa");
 
 /// The keys managed by a mobileconfig.
-static NSString *const kStaticRulesKey = @"StaticRules";
-static NSString *const kSyncBaseURLKey = @"SyncBaseURL";
-static NSString *const kSyncEnableProtoTransfer = @"SyncEnableProtoTransfer";
-static NSString *const kSyncProxyConfigKey = @"SyncProxyConfiguration";
-static NSString *const kSyncExtraHeadersKey = @"SyncExtraHeaders";
-static NSString *const kSyncEnableCleanSyncEventUpload = @"SyncEnableCleanSyncEventUpload";
-static NSString *const kClientAuthCertificateFileKey = @"ClientAuthCertificateFile";
-static NSString *const kClientAuthCertificatePasswordKey = @"ClientAuthCertificatePassword";
-static NSString *const kClientAuthCertificateCNKey = @"ClientAuthCertificateCN";
-static NSString *const kClientAuthCertificateIssuerKey = @"ClientAuthCertificateIssuerCN";
-static NSString *const kServerAuthRootsDataKey = @"ServerAuthRootsData";
-static NSString *const kServerAuthRootsFileKey = @"ServerAuthRootsFile";
-static NSString *const kEnableStatsCollectionKey = @"EnableStatsCollection";
-static NSString *const kStatsOrganizationID = @"StatsOrganizationID";
+static NSString* const kStaticRulesKey = @"StaticRules";
+static NSString* const kSyncBaseURLKey = @"SyncBaseURL";
+static NSString* const kSyncEnableProtoTransfer = @"SyncEnableProtoTransfer";
+static NSString* const kSyncProxyConfigKey = @"SyncProxyConfiguration";
+static NSString* const kSyncExtraHeadersKey = @"SyncExtraHeaders";
+static NSString* const kSyncEnableCleanSyncEventUpload = @"SyncEnableCleanSyncEventUpload";
+static NSString* const kClientAuthCertificateFileKey = @"ClientAuthCertificateFile";
+static NSString* const kClientAuthCertificatePasswordKey = @"ClientAuthCertificatePassword";
+static NSString* const kClientAuthCertificateCNKey = @"ClientAuthCertificateCN";
+static NSString* const kClientAuthCertificateIssuerKey = @"ClientAuthCertificateIssuerCN";
+static NSString* const kServerAuthRootsDataKey = @"ServerAuthRootsData";
+static NSString* const kServerAuthRootsFileKey = @"ServerAuthRootsFile";
+static NSString* const kEnableStatsCollectionKey = @"EnableStatsCollection";
+static NSString* const kStatsOrganizationID = @"StatsOrganizationID";
 
-static NSString *const kMachineOwnerKey = @"MachineOwner";
-static NSString *const kMachineOwnerGroupsKey = @"MachineOwnerGroups";
-static NSString *const kMachineIDKey = @"MachineID";
-static NSString *const kMachineOwnerPlistFileKey = @"MachineOwnerPlist";
-static NSString *const kMachineOwnerPlistKeyKey = @"MachineOwnerKey";
-static NSString *const kMachineOwnerGroupsPlistKeyKey = @"MachineOwnerGroupsKey";
-static NSString *const kMachineIDPlistFileKey = @"MachineIDPlist";
-static NSString *const kMachineIDPlistKeyKey = @"MachineIDKey";
+static NSString* const kMachineOwnerKey = @"MachineOwner";
+static NSString* const kMachineOwnerGroupsKey = @"MachineOwnerGroups";
+static NSString* const kMachineIDKey = @"MachineID";
+static NSString* const kMachineOwnerPlistFileKey = @"MachineOwnerPlist";
+static NSString* const kMachineOwnerPlistKeyKey = @"MachineOwnerKey";
+static NSString* const kMachineOwnerGroupsPlistKeyKey = @"MachineOwnerGroupsKey";
+static NSString* const kMachineIDPlistFileKey = @"MachineIDPlist";
+static NSString* const kMachineIDPlistKeyKey = @"MachineIDKey";
 
-static NSString *const kEnableStandalonePasswordFallbackKey = @"EnableStandalonePasswordFallback";
-static NSString *const kEnableSilentModeKey = @"EnableSilentMode";
-static NSString *const kEnableSilentTTYModeKey = @"EnableSilentTTYMode";
-static NSString *const kAboutTextKey = @"AboutText";
-static NSString *const kMoreInfoURLKey = @"MoreInfoURL";
-static NSString *const kDismissTextKey = @"DismissText";
-static NSString *const kUnknownBlockMessage = @"UnknownBlockMessage";
-static NSString *const kBannedBlockMessage = @"BannedBlockMessage";
-static NSString *const kBannedUSBBlockMessage = @"BannedUSBBlockMessage";
-static NSString *const kRemountUSBBlockMessage = @"RemountUSBBlockMessage";
-static NSString *const kBannedNetworkMountBlockMessage = @"BannedNetworkMountBlockMessage";
+static NSString* const kEnableStandalonePasswordFallbackKey = @"EnableStandalonePasswordFallback";
+static NSString* const kEnableSilentModeKey = @"EnableSilentMode";
+static NSString* const kEnableSilentTTYModeKey = @"EnableSilentTTYMode";
+static NSString* const kAboutTextKey = @"AboutText";
+static NSString* const kMoreInfoURLKey = @"MoreInfoURL";
+static NSString* const kDismissTextKey = @"DismissText";
+static NSString* const kUnknownBlockMessage = @"UnknownBlockMessage";
+static NSString* const kBannedBlockMessage = @"BannedBlockMessage";
+static NSString* const kBannedUSBBlockMessage = @"BannedUSBBlockMessage";
+static NSString* const kRemountUSBBlockMessage = @"RemountUSBBlockMessage";
+static NSString* const kBannedNetworkMountBlockMessage = @"BannedNetworkMountBlockMessage";
 
-static NSString *const kModeNotificationMonitor = @"ModeNotificationMonitor";
-static NSString *const kModeNotificationLockdown = @"ModeNotificationLockdown";
-static NSString *const kModeNotificationStandalone = @"ModeNotificationStandalone";
-static NSString *const kEnableNotificationSilences = @"EnableNotificationSilences";
-static NSString *const kBrandingCompanyName = @"BrandingCompanyName";
-static NSString *const kBrandingCompanyLogo = @"BrandingCompanyLogo";
-static NSString *const kBrandingCompanyLogoDark = @"BrandingCompanyLogoDark";
-static NSString *const kFunFontsOnSpecificDays = @"FunFontsOnSpecificDays";
-static NSString *const kEnableMenuItem = @"EnableMenuItem";
+static NSString* const kModeNotificationMonitor = @"ModeNotificationMonitor";
+static NSString* const kModeNotificationLockdown = @"ModeNotificationLockdown";
+static NSString* const kModeNotificationStandalone = @"ModeNotificationStandalone";
+static NSString* const kEnableNotificationSilences = @"EnableNotificationSilences";
+static NSString* const kBrandingCompanyName = @"BrandingCompanyName";
+static NSString* const kBrandingCompanyLogo = @"BrandingCompanyLogo";
+static NSString* const kBrandingCompanyLogoDark = @"BrandingCompanyLogoDark";
+static NSString* const kFunFontsOnSpecificDays = @"FunFontsOnSpecificDays";
+static NSString* const kEnableMenuItem = @"EnableMenuItem";
 
-static NSString *const kEnablePageZeroProtectionKey = @"EnablePageZeroProtection";
-static NSString *const kEnableBadSignatureProtectionKey = @"EnableBadSignatureProtection";
-static NSString *const kEnableAntiTamperProcessSuspendResumeKey =
+static NSString* const kEnablePageZeroProtectionKey = @"EnablePageZeroProtection";
+static NSString* const kEnableBadSignatureProtectionKey = @"EnableBadSignatureProtection";
+static NSString* const kEnableAntiTamperProcessSuspendResumeKey =
     @"EnableAntiTamperProcessSuspendResume";
-static NSString *const kFailClosedKey = @"FailClosed";
-static NSString *const kDisableUnknownEventUploadKey = @"DisableUnknownEventUpload";
+static NSString* const kAntiSuspendSigningIDsKey = @"AntiSuspendSigningIDs";
+static NSString* const kAllowDelegatedSignalsKey = @"AllowDelegatedSignals";
+static NSString* const kFailClosedKey = @"FailClosed";
+static NSString* const kDisableUnknownEventUploadKey = @"DisableUnknownEventUpload";
 
-static NSString *const kFileChangesRegexKey = @"FileChangesRegex";
-static NSString *const kFileChangesPrefixFiltersKey = @"FileChangesPrefixFilters";
+static NSString* const kFileChangesRegexKey = @"FileChangesRegex";
+static NSString* const kFileChangesPrefixFiltersKey = @"FileChangesPrefixFilters";
 
-static NSString *const kEventLogType = @"EventLogType";
-static NSString *const kEventLogPath = @"EventLogPath";
-static NSString *const kSpoolDirectory = @"SpoolDirectory";
-static NSString *const kSpoolDirectoryFileSizeThresholdKB = @"SpoolDirectoryFileSizeThresholdKB";
-static NSString *const kSpoolDirectorySizeThresholdMB = @"SpoolDirectorySizeThresholdMB";
-static NSString *const kSpoolDirectoryEventMaxFlushTimeSec = @"SpoolDirectoryEventMaxFlushTimeSec";
+static NSString* const kEventLogType = @"EventLogType";
+static NSString* const kEventLogPath = @"EventLogPath";
+static NSString* const kSpoolDirectory = @"SpoolDirectory";
+static NSString* const kSpoolDirectoryFileSizeThresholdKB = @"SpoolDirectoryFileSizeThresholdKB";
+static NSString* const kSpoolDirectorySizeThresholdMB = @"SpoolDirectorySizeThresholdMB";
+static NSString* const kSpoolDirectoryEventMaxFlushTimeSec = @"SpoolDirectoryEventMaxFlushTimeSec";
 
-static NSString *const kFileAccessPolicy = @"FileAccessPolicy";
-static NSString *const kFileAccessPolicyPlist = @"FileAccessPolicyPlist";
-static NSString *const kFileAccessBlockMessage = @"FileAccessBlockMessage";
-static NSString *const kFileAccessPolicyUpdateIntervalSec = @"FileAccessPolicyUpdateIntervalSec";
-static NSString *const kFileAccessGlobalLogsPerSec = @"FileAccessGlobalLogsPerSec";
-static NSString *const kFileAccessGlobalWindowSizeSec = @"FileAccessGlobalWindowSizeSec";
+static NSString* const kFileAccessPolicy = @"FileAccessPolicy";
+static NSString* const kFileAccessPolicyPlist = @"FileAccessPolicyPlist";
+static NSString* const kFileAccessBlockMessage = @"FileAccessBlockMessage";
+static NSString* const kFileAccessPolicyUpdateIntervalSec = @"FileAccessPolicyUpdateIntervalSec";
+static NSString* const kFileAccessGlobalLogsPerSec = @"FileAccessGlobalLogsPerSec";
+static NSString* const kFileAccessGlobalWindowSizeSec = @"FileAccessGlobalWindowSizeSec";
 
-static NSString *const kEnableTelemetryExport = @"EnableTelemetryExport";
-static NSString *const kTelemetryExportIntervalSec = @"TelemetryExportIntervalSec";
-static NSString *const kTelemetryExportTimeoutSec = @"TelemetryExportTimeoutSec";
-static NSString *const kTelemetryExportBatchThresholdSizeMB =
+static NSString* const kEnableTelemetryExport = @"EnableTelemetryExport";
+static NSString* const kTelemetryExportIntervalSec = @"TelemetryExportIntervalSec";
+static NSString* const kTelemetryExportTimeoutSec = @"TelemetryExportTimeoutSec";
+static NSString* const kTelemetryExportBatchThresholdSizeMB =
     @"TelemetryExportBatchThresholdSizeMB";
-static NSString *const kTelemetryExportMaxFilesPerBatch = @"TelemetryExportMaxFilesPerBatch";
+static NSString* const kTelemetryExportMaxFilesPerBatch = @"TelemetryExportMaxFilesPerBatch";
 
-static NSString *const kEnableMachineIDDecoration = @"EnableMachineIDDecoration";
+static NSString* const kEnableMachineIDDecoration = @"EnableMachineIDDecoration";
 
-static NSString *const kIgnoreOtherEndpointSecurityClients = @"IgnoreOtherEndpointSecurityClients";
-static NSString *const kTelemetryKey = @"Telemetry";
+static NSString* const kIgnoreOtherEndpointSecurityClients = @"IgnoreOtherEndpointSecurityClients";
+static NSString* const kTelemetryKey = @"Telemetry";
 
-static NSString *const kClientContentEncoding = @"SyncClientContentEncoding";
+static NSString* const kClientContentEncoding = @"SyncClientContentEncoding";
 
-static NSString *const kFCMProject = @"FCMProject";
-static NSString *const kFCMEntity = @"FCMEntity";
-static NSString *const kFCMAPIKey = @"FCMAPIKey";
+static NSString* const kFCMProject = @"FCMProject";
+static NSString* const kFCMEntity = @"FCMEntity";
+static NSString* const kFCMAPIKey = @"FCMAPIKey";
 
-static NSString *const kEnablePushNotifications = @"EnablePushNotifications";
-static NSString *const kEnableNATS =
+static NSString* const kEnablePushNotifications = @"EnablePushNotifications";
+static NSString* const kEnableNATS =
     @"EnableNATS";  // Deprecated: alias for EnablePushNotifications
 
-static NSString *const kEntitlementsPrefixFilterKey = @"EntitlementsPrefixFilter";
-static NSString *const kEntitlementsTeamIDFilterKey = @"EntitlementsTeamIDFilter";
+static NSString* const kEntitlementsPrefixFilterKey = @"EntitlementsPrefixFilter";
+static NSString* const kEntitlementsTeamIDFilterKey = @"EntitlementsTeamIDFilter";
+static NSString* const kTelemetryFilterExpressionsKey = @"TelemetryFilterExpressions";
+static NSString* const kCELFallbackRulesKey = @"CELFallbackRules";
 
-static NSString *const kOnStartUSBOptions = @"OnStartUSBOptions";
+static NSString* const kOnStartUSBOptions = @"OnStartUSBOptions";
 
-static NSString *const kMetricFormat = @"MetricFormat";
-static NSString *const kMetricURL = @"MetricURL";
-static NSString *const kMetricExportInterval = @"MetricExportInterval";
-static NSString *const kMetricExportTimeout = @"MetricExportTimeout";
-static NSString *const kMetricExtraLabels = @"MetricExtraLabels";
+static NSString* const kMetricFormat = @"MetricFormat";
+static NSString* const kMetricURL = @"MetricURL";
+static NSString* const kMetricExportInterval = @"MetricExportInterval";
+static NSString* const kMetricExportTimeout = @"MetricExportTimeout";
+static NSString* const kMetricExtraLabels = @"MetricExtraLabels";
 
-static NSString *const kEnabledProcessAnnotations = @"EnabledProcessAnnotations";
+static NSString* const kEnabledProcessAnnotations = @"EnabledProcessAnnotations";
+static NSString* const kAllowedSantaCommandsKey = @"AllowedSantaCommands";
 
 // The keys managed by a sync server or mobileconfig.
-static NSString *const kClientModeKey = @"ClientMode";
-static NSString *const kBlockUSBMountKey = @"BlockUSBMount";
-static NSString *const kRemountUSBModeKey = @"RemountUSBMode";
-static NSString *const kBlockNetworkMountKey = @"BlockNetworkMount";
-static NSString *const kAllowedNetworkMountHosts = @"AllowedNetworkMountHosts";
-static NSString *const kEnableTransitiveRulesKey = @"EnableTransitiveRules";
-static NSString *const kEnableTransitiveRulesKeyDeprecated = @"EnableTransitiveWhitelisting";
-static NSString *const kAllowedPathRegexKey = @"AllowedPathRegex";
-static NSString *const kAllowedPathRegexKeyDeprecated = @"WhitelistRegex";
-static NSString *const kBlockedPathRegexKey = @"BlockedPathRegex";
-static NSString *const kBlockedPathRegexKeyDeprecated = @"BlacklistRegex";
-static NSString *const kEnableAllEventUploadKey = @"EnableAllEventUpload";
-static NSString *const kOverrideFileAccessActionKey = @"OverrideFileAccessAction";
-static NSString *const kEnableBundlesKey = @"EnableBundles";
-static NSString *const kEventDetailURLKey = @"EventDetailURL";
-static NSString *const kEventDetailTextKey = @"EventDetailText";
+static NSString* const kClientModeKey = @"ClientMode";
+static NSString* const kBlockUSBMountKey = @"BlockUSBMount";
+static NSString* const kRemountUSBModeKey = @"RemountUSBMode";
+static NSString* const kRemovableMediaActionKey = @"RemovableMediaAction";
+static NSString* const kRemovableMediaRemountFlagsKey = @"RemovableMediaRemountFlags";
+static NSString* const kEncryptedRemovableMediaActionKey = @"EncryptedRemovableMediaAction";
+static NSString* const kEncryptedRemovableMediaRemountFlagsKey =
+    @"EncryptedRemovableMediaRemountFlags";
+static NSString* const kBlockNetworkMountKey = @"BlockNetworkMount";
+static NSString* const kAllowedNetworkMountHosts = @"AllowedNetworkMountHosts";
+static NSString* const kEnableTransitiveRulesKey = @"EnableTransitiveRules";
+static NSString* const kEnableTransitiveRulesKeyDeprecated = @"EnableTransitiveWhitelisting";
+static NSString* const kAllowedPathRegexKey = @"AllowedPathRegex";
+static NSString* const kAllowedPathRegexKeyDeprecated = @"WhitelistRegex";
+static NSString* const kBlockedPathRegexKey = @"BlockedPathRegex";
+static NSString* const kBlockedPathRegexKeyDeprecated = @"BlacklistRegex";
+static NSString* const kEnableAllEventUploadKey = @"EnableAllEventUpload";
+static NSString* const kOverrideFileAccessActionKey = @"OverrideFileAccessAction";
+static NSString* const kEnableBundlesKey = @"EnableBundles";
+static NSString* const kEventDetailURLKey = @"EventDetailURL";
+static NSString* const kEventDetailTextKey = @"EventDetailText";
+static NSString* const kFileAccessEventDetailURLKey = @"FileAccessEventDetailURL";
+static NSString* const kFileAccessEventDetailTextKey = @"FileAccessEventDetailText";
 
 // The keys managed by a sync server.
-static NSString *const kFullSyncLastSuccess = @"FullSyncLastSuccess";
-static NSString *const kRuleSyncLastSuccess = @"RuleSyncLastSuccess";
-static NSString *const kSyncCleanRequiredDeprecated = @"SyncCleanRequired";
-static NSString *const kSyncTypeRequired = @"SyncTypeRequired";
-static NSString *const kExportConfigurationKey = @"ExportConfiguration";
-static NSString *const kModeTransitionKey = @"ModeTransition";
+static NSString* const kFullSyncLastSuccess = @"FullSyncLastSuccess";
+static NSString* const kRuleSyncLastSuccess = @"RuleSyncLastSuccess";
+static NSString* const kSyncCleanRequiredDeprecated = @"SyncCleanRequired";
+static NSString* const kSyncTypeRequired = @"SyncTypeRequired";
+static NSString* const kExportConfigurationKey = @"ExportConfiguration";
+static NSString* const kModeTransitionKey = @"ModeTransition";
+static NSString* const kNetworkExtensionSettingsKey = @"NetworkExtensionSettings";
+static NSString* const kPushTokenChainKey = @"PushTokenChain";
 
 - (instancetype)init {
   return [self initWithSyncStateFile:kSyncStateFilePath
@@ -241,9 +288,9 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
       }];
 }
 
-- (instancetype)initWithSyncStateFile:(NSString *)syncStateFilePath
-                            stateFile:(NSString *)stateFilePath
-                         oldStateFile:(NSString *)oldStateFilePath
+- (instancetype)initWithSyncStateFile:(NSString*)syncStateFilePath
+                            stateFile:(NSString*)stateFilePath
+                         oldStateFile:(NSString*)oldStateFilePath
             syncStateAccessAuthorizer:(StateFileAccessAuthorizer)syncStateAccessAuthorizer
                 stateAccessAuthorizer:(StateFileAccessAuthorizer)stateAccessAuthorizer {
   self = [super init];
@@ -265,6 +312,10 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
       kBlockedPathRegexKeyDeprecated : re,
       kBlockUSBMountKey : number,
       kRemountUSBModeKey : array,
+      kRemovableMediaActionKey : string,
+      kRemovableMediaRemountFlagsKey : array,
+      kEncryptedRemovableMediaActionKey : string,
+      kEncryptedRemovableMediaRemountFlagsKey : array,
       kBlockNetworkMountKey : number,
       kBannedNetworkMountBlockMessage : string,
       kAllowedNetworkMountHosts : array,
@@ -277,8 +328,14 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
       kEnableBundlesKey : number,
       kExportConfigurationKey : data,
       kModeTransitionKey : data,
+      kNetworkExtensionSettingsKey : data,
+      kPushTokenChainKey : array,
+      kTelemetryFilterExpressionsKey : array,
+      kCELFallbackRulesKey : data,
       kEventDetailURLKey : string,
       kEventDetailTextKey : string,
+      kFileAccessEventDetailURLKey : string,
+      kFileAccessEventDetailTextKey : string,
       kFullSyncInterval : number,
       kFCMFullSyncInterval : number,
     };
@@ -295,10 +352,16 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
       kBlockedPathRegexKeyDeprecated : re,
       kBlockUSBMountKey : number,
       kRemountUSBModeKey : array,
+      kRemovableMediaActionKey : string,
+      kRemovableMediaRemountFlagsKey : array,
+      kEncryptedRemovableMediaActionKey : string,
+      kEncryptedRemovableMediaRemountFlagsKey : array,
       kOnStartUSBOptions : string,
       kEnablePageZeroProtectionKey : number,
       kEnableBadSignatureProtectionKey : number,
       kEnableAntiTamperProcessSuspendResumeKey : number,
+      kAntiSuspendSigningIDsKey : array,
+      kAllowDelegatedSignalsKey : number,
       kEnableStandalonePasswordFallbackKey : number,
       kEnableSilentModeKey : number,
       kEnableSilentTTYModeKey : number,
@@ -306,6 +369,8 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
       kMoreInfoURLKey : string,
       kEventDetailURLKey : string,
       kEventDetailTextKey : string,
+      kFileAccessEventDetailURLKey : string,
+      kFileAccessEventDetailTextKey : string,
       kDismissTextKey : string,
       kUnknownBlockMessage : string,
       kBannedBlockMessage : string,
@@ -376,10 +441,12 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
       kEntitlementsPrefixFilterKey : array,
       kEntitlementsTeamIDFilterKey : array,
       kEnabledProcessAnnotations : array,
+      kTelemetryFilterExpressionsKey : array,
       kTelemetryKey : array,
       kBrandingCompanyName : string,
       kBrandingCompanyLogo : string,
       kBrandingCompanyLogoDark : string,
+      kAllowedSantaCommandsKey : array,
     };
 
     _syncStateFilePath = syncStateFilePath;
@@ -404,7 +471,7 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
       _state = [self readStateFromDisk] ?: [NSDictionary dictionary];
 
       // Check if this is first launch after boot before updating the UUID
-      NSString *currentBootUUID = [SNTSystemInfo bootSessionUUID];
+      NSString* currentBootUUID = [SNTSystemInfo bootSessionUUID];
       if (![currentBootUUID isEqualToString:_lastBootUUID]) {
         // If the lastBootUUID wasn't set, it is indeterminate whether or not this is truly the
         // first launch after boot. Treat this as a "No".
@@ -423,7 +490,7 @@ static NSString *const kModeTransitionKey = @"ModeTransition";
 // The returned value is marked unsafe_unretained to avoid unnecessary retain/release handling.
 // The object returned is guaranteed to exist for the lifetime of the process so there's no need
 // to do this handling.
-static SNTConfigurator *sharedConfigurator = nil;
+static SNTConfigurator* sharedConfigurator = nil;
 + (__unsafe_unretained instancetype)configurator {
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
@@ -433,7 +500,7 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 #ifdef DEBUG
-- (instancetype)initWithStaticConfig:(NSDictionary *)config {
+- (instancetype)initWithStaticConfig:(NSDictionary*)config {
   self = [super init];
   if (self) {
     _configState = [config mutableCopy];
@@ -442,14 +509,14 @@ static SNTConfigurator *sharedConfigurator = nil;
   return self;
 }
 
-+ (void)overrideConfig:(NSDictionary *)config {
++ (void)overrideConfig:(NSDictionary*)config {
   (void)[SNTConfigurator configurator];  // burn the onceToken
   sharedConfigurator = [[SNTConfigurator alloc] initWithStaticConfig:config];
 }
 #endif
 
-+ (NSSet *)syncAndConfigStateSet {
-  static NSSet *set;
++ (NSSet*)syncAndConfigStateSet {
+  static NSSet* set;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
     set = [[self syncStateSet] setByAddingObjectsFromSet:[self configStateSet]];
@@ -457,8 +524,8 @@ static SNTConfigurator *sharedConfigurator = nil;
   return set;
 }
 
-+ (NSSet *)syncStateSet {
-  static NSSet *set;
++ (NSSet*)syncStateSet {
+  static NSSet* set;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
     set = [NSSet setWithObject:NSStringFromSelector(@selector(syncState))];
@@ -466,8 +533,8 @@ static SNTConfigurator *sharedConfigurator = nil;
   return set;
 }
 
-+ (NSSet *)configStateSet {
-  static NSSet *set;
++ (NSSet*)configStateSet {
+  static NSSet* set;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
     set = [NSSet setWithObject:NSStringFromSelector(@selector(configState))];
@@ -477,349 +544,397 @@ static SNTConfigurator *sharedConfigurator = nil;
 
 #pragma mark KVO Dependencies
 
-+ (NSSet *)keyPathsForValuesAffectingClientMode {
++ (NSSet*)keyPathsForValuesAffectingClientMode {
   return [[self syncAndConfigStateSet]
       setByAddingObject:NSStringFromSelector(@selector(inTemporaryMonitorMode))];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingAllowlistPathRegex {
++ (NSSet*)keyPathsForValuesAffectingAllowlistPathRegex {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingBlocklistPathRegex {
++ (NSSet*)keyPathsForValuesAffectingBlocklistPathRegex {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileChangesRegex {
++ (NSSet*)keyPathsForValuesAffectingFileChangesRegex {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileChangesPrefixFiltersKey {
++ (NSSet*)keyPathsForValuesAffectingFileChangesPrefixFiltersKey {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingStaticRules {
++ (NSSet*)keyPathsForValuesAffectingStaticRules {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncBaseURL {
++ (NSSet*)keyPathsForValuesAffectingSyncBaseURL {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncEnableProtoTransfer {
++ (NSSet*)keyPathsForValuesAffectingSyncBaseURLConfigured {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncExtraHeaders {
++ (NSSet*)keyPathsForValuesAffectingSyncEnableProtoTransfer {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableCleanSyncEventUpload {
++ (NSSet*)keyPathsForValuesAffectingSyncExtraHeaders {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnablePageZeroProtection {
++ (NSSet*)keyPathsForValuesAffectingEnableCleanSyncEventUpload {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableStandalonePasswordFallback {
++ (NSSet*)keyPathsForValuesAffectingEnablePageZeroProtection {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableSilentMode {
++ (NSSet*)keyPathsForValuesAffectingEnableStandalonePasswordFallback {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingAboutText {
++ (NSSet*)keyPathsForValuesAffectingEnableSilentMode {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingMoreInfoURL {
++ (NSSet*)keyPathsForValuesAffectingAboutText {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEventDetailURL {
++ (NSSet*)keyPathsForValuesAffectingMoreInfoURL {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingEventDetailURL {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEventDetailText {
++ (NSSet*)keyPathsForValuesAffectingEventDetailText {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingDismissText {
++ (NSSet*)keyPathsForValuesAffectingFileAccessEventDetailURL {
+  return [self syncAndConfigStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingFileAccessEventDetailText {
+  return [self syncAndConfigStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingDismissText {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingUnknownBlockMessage {
++ (NSSet*)keyPathsForValuesAffectingUnknownBlockMessage {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingBannedBlockMessage {
++ (NSSet*)keyPathsForValuesAffectingBannedBlockMessage {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingModeNotificationMonitor {
++ (NSSet*)keyPathsForValuesAffectingModeNotificationMonitor {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingModeNotificationLockdown {
++ (NSSet*)keyPathsForValuesAffectingModeNotificationLockdown {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableNotificationSilences {
++ (NSSet*)keyPathsForValuesAffectingEnableNotificationSilences {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingBrandingCompanyLogo {
++ (NSSet*)keyPathsForValuesAffectingBrandingCompanyLogo {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingBrandingCompanyLogoDark {
++ (NSSet*)keyPathsForValuesAffectingBrandingCompanyLogoDark {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingBrandingCompanyName {
++ (NSSet*)keyPathsForValuesAffectingBrandingCompanyName {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFunFontsOnSpecificDays {
++ (NSSet*)keyPathsForValuesAffectingFunFontsOnSpecificDays {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableMenuItem {
++ (NSSet*)keyPathsForValuesAffectingEnableMenuItem {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncClientAuthCertificateFile {
++ (NSSet*)keyPathsForValuesAffectingSyncClientAuthCertificateFile {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncClientAuthCertificatePassword {
++ (NSSet*)keyPathsForValuesAffectingSyncClientAuthCertificatePassword {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncClientAuthCertificateCn {
++ (NSSet*)keyPathsForValuesAffectingSyncClientAuthCertificateCn {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncClientAuthCertificateIssuer {
++ (NSSet*)keyPathsForValuesAffectingSyncClientAuthCertificateIssuer {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncServerAuthRootsData {
++ (NSSet*)keyPathsForValuesAffectingSyncServerAuthRootsData {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncServerAuthRootsFile {
++ (NSSet*)keyPathsForValuesAffectingSyncServerAuthRootsFile {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableStatsCollection {
++ (NSSet*)keyPathsForValuesAffectingEnableStatsCollection {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingStatsOrganizationID {
++ (NSSet*)keyPathsForValuesAffectingStatsOrganizationID {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingMachineOwner {
++ (NSSet*)keyPathsForValuesAffectingMachineOwner {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingMachineOwnerGroups {
++ (NSSet*)keyPathsForValuesAffectingMachineOwnerGroups {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingMachineID {
++ (NSSet*)keyPathsForValuesAffectingMachineID {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFullSyncLastSuccess {
++ (NSSet*)keyPathsForValuesAffectingFullSyncLastSuccess {
   return [self syncStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingRuleSyncLastSuccess {
++ (NSSet*)keyPathsForValuesAffectingRuleSyncLastSuccess {
   return [self syncStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSyncTypeRequired {
++ (NSSet*)keyPathsForValuesAffectingSyncTypeRequired {
   return [self syncStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEventLogType {
++ (NSSet*)keyPathsForValuesAffectingEventLogType {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEventLogPath {
++ (NSSet*)keyPathsForValuesAffectingEventLogPath {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSpoolDirectory {
++ (NSSet*)keyPathsForValuesAffectingSpoolDirectory {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSpoolDirectoryFileSizeThresholdKB {
++ (NSSet*)keyPathsForValuesAffectingSpoolDirectoryFileSizeThresholdKB {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSpoolDirectorySizeThresholdMB {
++ (NSSet*)keyPathsForValuesAffectingSpoolDirectorySizeThresholdMB {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingSpoolDirectoryEventMaxFlushTimeSec {
++ (NSSet*)keyPathsForValuesAffectingSpoolDirectoryEventMaxFlushTimeSec {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileAccessPolicy {
++ (NSSet*)keyPathsForValuesAffectingFileAccessPolicy {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileAccessPolicyPlist {
++ (NSSet*)keyPathsForValuesAffectingFileAccessPolicyPlist {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileAccessBlockMessage {
++ (NSSet*)keyPathsForValuesAffectingFileAccessBlockMessage {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileAccessPolicyUpdateIntervalSec {
++ (NSSet*)keyPathsForValuesAffectingFileAccessPolicyUpdateIntervalSec {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileAccessGlobalLogsPerSec {
++ (NSSet*)keyPathsForValuesAffectingFileAccessGlobalLogsPerSec {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFileAccessGlobalWindowSizeSec {
++ (NSSet*)keyPathsForValuesAffectingFileAccessGlobalWindowSizeSec {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableMachineIDDecoration {
++ (NSSet*)keyPathsForValuesAffectingEnableMachineIDDecoration {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableTransitiveRules {
++ (NSSet*)keyPathsForValuesAffectingEnableTransitiveRules {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableAllEventUpload {
++ (NSSet*)keyPathsForValuesAffectingEnableAllEventUpload {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingDisableUnknownEventUpload {
++ (NSSet*)keyPathsForValuesAffectingDisableUnknownEventUpload {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingIgnoreOtherEndpointSecurityClients {
++ (NSSet*)keyPathsForValuesAffectingIgnoreOtherEndpointSecurityClients {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFcmProject {
++ (NSSet*)keyPathsForValuesAffectingFcmProject {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFcmEntity {
++ (NSSet*)keyPathsForValuesAffectingFcmEntity {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFcmAPIKey {
++ (NSSet*)keyPathsForValuesAffectingFcmAPIKey {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingFcmEnabled {
++ (NSSet*)keyPathsForValuesAffectingFcmEnabled {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnablePushNotifications {
++ (NSSet*)keyPathsForValuesAffectingEnablePushNotifications {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableBadSignatureProtection {
++ (NSSet*)keyPathsForValuesAffectingEnableBadSignatureProtection {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableAntiTamperProcessSuspendResume {
++ (NSSet*)keyPathsForValuesAffectingEnableAntiTamperProcessSuspendResume {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingBlockUSBMount {
++ (NSSet*)keyPathsForValuesAffectingAntiSuspendSigningIDs {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingAllowDelegatedSignals {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingRemovableMediaAction {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingBannedUSBBlockMessage {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingRemountUSBMode {
++ (NSSet*)keyPathsForValuesAffectingRemovableMediaRemountFlags {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingRemountUSBBlockMessage {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingUsbBlockMessage {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingBlockNetworkMount {
-  return [self syncStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingBannedNetworkMountBlockMessage {
-  return [self syncStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingAllowedNetworkMountHosts {
-  return [self syncStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingOverrideFileAccessActionKey {
++ (NSSet*)keyPathsForValuesAffectingEncryptedRemovableMediaAction {
   return [self syncAndConfigStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEntitlementsPrefixFilter {
++ (NSSet*)keyPathsForValuesAffectingEncryptedRemovableMediaRemountFlags {
+  return [self syncAndConfigStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingBannedUSBBlockMessage {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEntitlementsTeamIDFilter {
++ (NSSet*)keyPathsForValuesAffectingRemountUSBBlockMessage {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingTelemetry {
++ (NSSet*)keyPathsForValuesAffectingUsbBlockMessage {
   return [self configStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingEnableTelemetryExport {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingTelemetryExportIntervalSec {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingTelemetryExportTimeoutSec {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingTelemetryExportBatchThresholdSizeMB {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingTelemetryExportMaxFilesPerBatch {
-  return [self configStateSet];
-}
-
-+ (NSSet *)keyPathsForValuesAffectingEnableBundles {
++ (NSSet*)keyPathsForValuesAffectingBlockNetworkMount {
   return [self syncStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingExportConfig {
++ (NSSet*)keyPathsForValuesAffectingBannedNetworkMountBlockMessage {
   return [self syncStateSet];
 }
 
-+ (NSSet *)keyPathsForValuesAffectingModeTransition {
++ (NSSet*)keyPathsForValuesAffectingAllowedNetworkMountHosts {
   return [self syncStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingOverrideFileAccessActionKey {
+  return [self syncAndConfigStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingEntitlementsPrefixFilter {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingEntitlementsTeamIDFilter {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingTelemetryFilterExpressions {
+  return [self syncAndConfigStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingCelFallbackRules {
+  return [self syncStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingTelemetry {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingEnableTelemetryExport {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingTelemetryExportIntervalSec {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingTelemetryExportTimeoutSec {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingTelemetryExportBatchThresholdSizeMB {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingTelemetryExportMaxFilesPerBatch {
+  return [self configStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingEnableBundles {
+  return [self syncStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingExportConfig {
+  return [self syncStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingModeTransition {
+  return [self syncStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingSyncNetworkExtensionSettings {
+  return [self syncStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingPushTokenChain {
+  return [self syncStateSet];
+}
+
++ (NSSet*)keyPathsForValuesAffectingAllowedSantaCommands {
+  return [self configStateSet];
 }
 
 #pragma mark Public Interface
@@ -849,7 +964,7 @@ static SNTConfigurator *sharedConfigurator = nil;
   }
 }
 
-- (void)enterTemporaryMonitorMode:(NSDictionary *)temporaryMonitorModeState {
+- (void)enterTemporaryMonitorMode:(NSDictionary*)temporaryMonitorModeState {
   @synchronized(self) {
     [self updateStateSynchronizedKey:kStateTempMonitorModeKey value:temporaryMonitorModeState];
     self.inTemporaryMonitorMode = YES;
@@ -865,11 +980,11 @@ static SNTConfigurator *sharedConfigurator = nil;
   }
 }
 
-- (nullable NSDictionary *)savedTemporaryMonitorModeState {
+- (nullable NSDictionary*)savedTemporaryMonitorModeState {
   return self.state[kStateTempMonitorModeKey];
 }
 
-- (void)updateLastBootUUID:(NSString *)bootUUID {
+- (void)updateLastBootUUID:(NSString*)bootUUID {
   @synchronized(self) {
     [self updateStateSynchronizedKey:kStateLastBootUUIDKey value:bootUUID];
     _lastBootUUID = bootUUID;
@@ -877,14 +992,14 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (BOOL)failClosed {
-  NSNumber *n = self.configState[kFailClosedKey];
+  NSNumber* n = self.configState[kFailClosedKey];
   BOOL runningInLockdownClientMode =
       self.clientMode == SNTClientModeLockdown || self.clientMode == SNTClientModeStandalone;
   return [n boolValue] && runningInLockdownClientMode;
 }
 
 - (BOOL)enableTransitiveRules {
-  NSNumber *n = self.syncState[kEnableTransitiveRulesKey];
+  NSNumber* n = self.syncState[kEnableTransitiveRulesKey];
   if (n) return [n boolValue];
 
   n = self.syncState[kEnableTransitiveRulesKeyDeprecated];
@@ -907,19 +1022,19 @@ static SNTConfigurator *sharedConfigurator = nil;
 - (void)setEnableBundles:(BOOL)enable {
   [self updateSyncStateForKey:kEnableBundlesKey value:@(enable)];
 }
-- (SNTExportConfiguration *)exportConfig {
+- (SNTExportConfiguration*)exportConfig {
   return [SNTExportConfiguration deserialize:self.syncState[kExportConfigurationKey]];
 }
 
-- (void)setSyncServerExportConfig:(SNTExportConfiguration *)exportConfig {
+- (void)setSyncServerExportConfig:(SNTExportConfiguration*)exportConfig {
   [self updateSyncStateForKey:kExportConfigurationKey value:[exportConfig serialize]];
 }
 
-- (SNTModeTransition *)modeTransition {
+- (SNTModeTransition*)modeTransition {
   return [SNTModeTransition deserialize:self.syncState[kModeTransitionKey]];
 }
 
-- (void)setSyncServerModeTransition:(SNTModeTransition *)modeTransition {
+- (void)setSyncServerModeTransition:(SNTModeTransition*)modeTransition {
   if (modeTransition.type == SNTModeTransitionTypeRevoke) {
     // On revoke, set the value to nil to remove the key from the dictionary
     [self updateSyncStateForKey:kModeTransitionKey value:nil];
@@ -928,8 +1043,26 @@ static SNTConfigurator *sharedConfigurator = nil;
   }
 }
 
-- (NSRegularExpression *)allowedPathRegex {
-  NSRegularExpression *r = self.syncState[kAllowedPathRegexKey];
+- (SNTSyncNetworkExtensionSettings*)syncNetworkExtensionSettings {
+  return [SNTSyncNetworkExtensionSettings deserialize:self.syncState[kNetworkExtensionSettingsKey]];
+}
+
+- (void)setSyncServerSyncNetworkExtensionSettings:
+    (SNTSyncNetworkExtensionSettings*)syncNetworkExtensionSettings {
+  [self updateSyncStateForKey:kNetworkExtensionSettingsKey
+                        value:[syncNetworkExtensionSettings serialize]];
+}
+
+- (NSArray<NSString*>*)pushTokenChain {
+  return EnsureArrayOfStrings(self.syncState[kPushTokenChainKey]);
+}
+
+- (void)setSyncServerPushTokenChain:(NSArray<NSString*>*)pushTokenChain {
+  [self updateSyncStateForKey:kPushTokenChainKey value:EnsureArrayOfStrings(pushTokenChain)];
+}
+
+- (NSRegularExpression*)allowedPathRegex {
+  NSRegularExpression* r = self.syncState[kAllowedPathRegexKey];
   if (r) return r;
 
   r = self.syncState[kAllowedPathRegexKeyDeprecated];
@@ -941,12 +1074,12 @@ static SNTConfigurator *sharedConfigurator = nil;
   return self.configState[kAllowedPathRegexKeyDeprecated];
 }
 
-- (void)setSyncServerAllowedPathRegex:(NSRegularExpression *)re {
+- (void)setSyncServerAllowedPathRegex:(NSRegularExpression*)re {
   [self updateSyncStateForKey:kAllowedPathRegexKey value:re];
 }
 
-- (NSRegularExpression *)blockedPathRegex {
-  NSRegularExpression *r = self.syncState[kBlockedPathRegexKey];
+- (NSRegularExpression*)blockedPathRegex {
+  NSRegularExpression* r = self.syncState[kBlockedPathRegexKey];
   if (r) return r;
 
   r = self.syncState[kBlockedPathRegexKeyDeprecated];
@@ -958,16 +1091,16 @@ static SNTConfigurator *sharedConfigurator = nil;
   return self.configState[kBlockedPathRegexKeyDeprecated];
 }
 
-- (void)setSyncServerBlockedPathRegex:(NSRegularExpression *)re {
+- (void)setSyncServerBlockedPathRegex:(NSRegularExpression*)re {
   [self updateSyncStateForKey:kBlockedPathRegexKey value:re];
 }
 
-- (NSRegularExpression *)fileChangesRegex {
+- (NSRegularExpression*)fileChangesRegex {
   return self.configState[kFileChangesRegexKey];
 }
 
-- (NSArray *)fileChangesPrefixFilters {
-  NSArray *filters = self.configState[kFileChangesPrefixFiltersKey];
+- (NSArray*)fileChangesPrefixFilters {
+  NSArray* filters = self.configState[kFileChangesPrefixFiltersKey];
   for (id filter in filters) {
     if (![filter isKindOfClass:[NSString class]]) {
       return nil;
@@ -976,25 +1109,8 @@ static SNTConfigurator *sharedConfigurator = nil;
   return filters;
 }
 
-- (void)setRemountUSBMode:(NSArray<NSString *> *)args {
-  [self updateSyncStateForKey:kRemountUSBModeKey value:args];
-}
-
-- (NSArray<NSString *> *)remountUSBMode {
-  NSArray<NSString *> *args = self.syncState[kRemountUSBModeKey];
-  if (!args) {
-    args = (NSArray<NSString *> *)self.configState[kRemountUSBModeKey];
-  }
-  for (id arg in args) {
-    if (![arg isKindOfClass:[NSString class]]) {
-      return nil;
-    }
-  }
-  return args;
-}
-
 - (SNTDeviceManagerStartupPreferences)onStartUSBOptions {
-  NSString *action = [self.configState[kOnStartUSBOptions] lowercaseString];
+  NSString* action = [self.configState[kOnStartUSBOptions] lowercaseString];
 
   if ([action isEqualToString:@"unmount"]) {
     return SNTDeviceManagerStartupPreferencesUnmount;
@@ -1009,12 +1125,12 @@ static SNTConfigurator *sharedConfigurator = nil;
   }
 }
 
-- (NSArray<NSDictionary *> *)staticRules {
+- (NSArray<NSDictionary*>*)staticRules {
   return self.configState[kStaticRulesKey];
 }
 
-- (NSURL *)syncBaseURL {
-  NSString *urlString = self.configState[kSyncBaseURLKey];
+- (NSURL*)syncBaseURL {
+  NSString* urlString = self.configState[kSyncBaseURLKey];
   if (urlString.length == 0) {
     // Treat empty values as nil. This is depended upon by callers.
     return nil;
@@ -1022,111 +1138,156 @@ static SNTConfigurator *sharedConfigurator = nil;
   if (![urlString hasSuffix:@"/"]) {
     urlString = [urlString stringByAppendingString:@"/"];
   }
-  NSURL *url = [NSURL URLWithString:urlString];
+  NSURL* url = [NSURL URLWithString:urlString];
+
+  // Only allow HTTP for loopback addresses. Everything else must use HTTPS.
+  if ([[url.scheme lowercaseString] isEqualToString:@"http"]) {
+    NSString* host = [url.host lowercaseString];
+    if (![host isEqualToString:@"localhost"] && ![host isEqualToString:@"127.0.0.1"] &&
+        ![host isEqualToString:@"::1"]) {
+      LOGW(@"Rejecting non-localhost HTTP SyncBaseURL: %@", urlString);
+      return nil;
+    }
+  }
+
   return url;
 }
 
+// Raw check: returns YES if a SyncBaseURL string is present in the config, without any
+// URL parsing or validation. This lets callers distinguish "not configured" from
+// "configured but rejected by syncBaseURL policy" (e.g. non-localhost HTTP).
+- (BOOL)syncBaseURLConfigured {
+  return [self.configState[kSyncBaseURLKey] length] > 0;
+}
+
 - (BOOL)syncEnableProtoTransfer {
-  NSNumber *number = self.configState[kSyncEnableProtoTransfer];
+  NSNumber* number = self.configState[kSyncEnableProtoTransfer];
   return number ? [number boolValue] : NO;
 }
 
-- (NSDictionary *)syncProxyConfig {
+- (NSDictionary*)syncProxyConfig {
   return self.configState[kSyncProxyConfigKey];
 }
 
-- (NSDictionary *)syncExtraHeaders {
+- (NSDictionary*)syncExtraHeaders {
   return self.configState[kSyncExtraHeadersKey];
 }
 
 - (BOOL)enablePageZeroProtection {
-  NSNumber *number = self.configState[kEnablePageZeroProtectionKey];
+  NSNumber* number = self.configState[kEnablePageZeroProtectionKey];
   return number ? [number boolValue] : YES;
 }
 
 - (BOOL)enableBadSignatureProtection {
-  NSNumber *number = self.configState[kEnableBadSignatureProtectionKey];
+  NSNumber* number = self.configState[kEnableBadSignatureProtectionKey];
   return number ? [number boolValue] : NO;
 }
 
 - (BOOL)enableAntiTamperProcessSuspendResume {
-  NSNumber *number = self.configState[kEnableAntiTamperProcessSuspendResumeKey];
+  NSNumber* number = self.configState[kEnableAntiTamperProcessSuspendResumeKey];
   return number ? [number boolValue] : YES;
 }
 
+- (NSArray<NSString*>*)antiSuspendSigningIDs {
+  return EnsureArrayOfStrings(self.configState[kAntiSuspendSigningIDsKey]);
+}
+
+- (BOOL)allowDelegatedSignals {
+  NSNumber* number = self.configState[kAllowDelegatedSignalsKey];
+  return number ? [number boolValue] : NO;
+}
+
 - (BOOL)enableStandalonePasswordFallback {
-  NSNumber *number = self.configState[kEnableStandalonePasswordFallbackKey];
+  NSNumber* number = self.configState[kEnableStandalonePasswordFallbackKey];
   return number ? [number boolValue] : YES;
 }
 
 - (BOOL)enableSilentMode {
-  NSNumber *number = self.configState[kEnableSilentModeKey];
+  NSNumber* number = self.configState[kEnableSilentModeKey];
   return number ? [number boolValue] : NO;
 }
 
 - (BOOL)enableSilentTTYMode {
-  NSNumber *number = self.configState[kEnableSilentTTYModeKey];
+  NSNumber* number = self.configState[kEnableSilentTTYModeKey];
   return number ? [number boolValue] : NO;
 }
 
-- (NSString *)aboutText {
+- (NSString*)aboutText {
   return self.configState[kAboutTextKey];
 }
 
-- (NSURL *)moreInfoURL {
+- (NSURL*)moreInfoURL {
   return [NSURL URLWithString:self.configState[kMoreInfoURLKey]];
 }
 
-- (NSString *)eventDetailURL {
+- (NSString*)eventDetailURL {
   return self.syncState[kEventDetailURLKey] ?: self.configState[kEventDetailURLKey];
 }
 
-- (void)setSyncServerEventDetailURL:(NSString *)eventDetailURL {
+- (void)setSyncServerEventDetailURL:(NSString*)eventDetailURL {
   [self updateSyncStateForKey:kEventDetailURLKey value:eventDetailURL];
 }
 
-- (NSString *)eventDetailText {
+- (NSString*)eventDetailText {
   return self.syncState[kEventDetailTextKey] ?: self.configState[kEventDetailTextKey];
 }
 
-- (void)setSyncServerEventDetailText:(NSString *)eventDetailText {
+- (void)setSyncServerEventDetailText:(NSString*)eventDetailText {
   [self updateSyncStateForKey:kEventDetailTextKey value:eventDetailText];
 }
 
-- (NSString *)dismissText {
+- (NSString*)fileAccessEventDetailURL {
+  return self.syncState[kFileAccessEventDetailURLKey]
+             ?: self.configState[kFileAccessEventDetailURLKey];
+}
+
+- (void)setSyncServerFileAccessEventDetailURL:(NSString*)fileAccessEventDetailURL {
+  [self updateSyncStateForKey:kFileAccessEventDetailURLKey value:fileAccessEventDetailURL];
+}
+
+- (NSString*)fileAccessEventDetailText {
+  return self.syncState[kFileAccessEventDetailTextKey]
+             ?: self.configState[kFileAccessEventDetailTextKey];
+}
+
+- (void)setSyncServerFileAccessEventDetailText:(NSString*)fileAccessEventDetailText {
+  [self updateSyncStateForKey:kFileAccessEventDetailTextKey value:fileAccessEventDetailText];
+}
+
+- (NSString*)dismissText {
   return self.configState[kDismissTextKey];
 }
 
-- (NSString *)unknownBlockMessage {
+- (NSString*)unknownBlockMessage {
   return self.configState[kUnknownBlockMessage];
 }
 
-- (NSString *)bannedBlockMessage {
+- (NSString*)bannedBlockMessage {
   return self.configState[kBannedBlockMessage];
 }
 
-- (NSString *)bannedUSBBlockMessage {
+- (NSString*)bannedUSBBlockMessage {
   return self.configState[kBannedUSBBlockMessage];
 }
 
-- (NSString *)remountUSBBlockMessage {
+- (NSString*)remountUSBBlockMessage {
   return self.configState[kRemountUSBBlockMessage];
 }
 
-- (NSString *)modeNotificationMonitor {
+- (NSString*)modeNotificationMonitor {
   return self.configState[kModeNotificationMonitor];
 }
 
-- (NSString *)modeNotificationLockdown {
+- (NSString*)modeNotificationLockdown {
   return self.configState[kModeNotificationLockdown];
 }
 
-- (NSString *)modeNotificationStandalone {
+- (NSString*)modeNotificationStandalone {
   return self.configState[kModeNotificationStandalone];
 }
 
 - (BOOL)enableNotificationSilences {
-  NSNumber *number = self.configState[kEnableNotificationSilences];
+  NSNumber* number = self.configState[kEnableNotificationSilences];
   return number ? [number boolValue] : YES;
 }
 
@@ -1135,13 +1296,13 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (BOOL)enableMenuItem {
-  NSNumber *number = self.configState[kEnableMenuItem];
+  NSNumber* number = self.configState[kEnableMenuItem];
   return number ? [number boolValue] : YES;
 }
 
-- (NSURL *)brandingCompanyLogo {
-  NSString *logoVal = self.configState[kBrandingCompanyLogo];
-  NSURL *url = [NSURL URLWithString:logoVal];
+- (NSURL*)brandingCompanyLogo {
+  NSString* logoVal = self.configState[kBrandingCompanyLogo];
+  NSURL* url = [NSURL URLWithString:logoVal];
   // Only allow file and data URLs so as not to affect UI when offline
   if (url && ([url.scheme isEqualToString:@"file"] || [url.scheme isEqualToString:@"data"])) {
     return url;
@@ -1149,9 +1310,9 @@ static SNTConfigurator *sharedConfigurator = nil;
   return nil;
 }
 
-- (NSURL *)brandingCompanyLogoDark {
-  NSString *logoVal = self.configState[kBrandingCompanyLogoDark];
-  NSURL *url = [NSURL URLWithString:logoVal];
+- (NSURL*)brandingCompanyLogoDark {
+  NSString* logoVal = self.configState[kBrandingCompanyLogoDark];
+  NSURL* url = [NSURL URLWithString:logoVal];
   // Only allow file and data URLs so as not to affect UI when offline
   if (url && ([url.scheme isEqualToString:@"file"] || [url.scheme isEqualToString:@"data"])) {
     return url;
@@ -1159,28 +1320,28 @@ static SNTConfigurator *sharedConfigurator = nil;
   return nil;
 }
 
-- (NSString *)brandingCompanyName {
+- (NSString*)brandingCompanyName {
   return self.configState[kBrandingCompanyName];
 }
 
-- (NSString *)syncClientAuthCertificateFile {
+- (NSString*)syncClientAuthCertificateFile {
   return self.configState[kClientAuthCertificateFileKey];
 }
 
-- (NSString *)syncClientAuthCertificatePassword {
+- (NSString*)syncClientAuthCertificatePassword {
   return self.configState[kClientAuthCertificatePasswordKey];
 }
 
-- (NSString *)syncClientAuthCertificateCn {
+- (NSString*)syncClientAuthCertificateCn {
   return self.configState[kClientAuthCertificateCNKey];
 }
 
-- (NSString *)syncClientAuthCertificateIssuer {
+- (NSString*)syncClientAuthCertificateIssuer {
   return self.configState[kClientAuthCertificateIssuerKey];
 }
 
 - (SNTSyncContentEncoding)syncClientContentEncoding {
-  NSString *contentEncoding = [self.configState[kClientContentEncoding] lowercaseString];
+  NSString* contentEncoding = [self.configState[kClientContentEncoding] lowercaseString];
   if ([contentEncoding isEqualToString:@"deflate"]) {
     return SNTSyncContentEncodingDeflate;
   } else if ([contentEncoding isEqualToString:@"gzip"]) {
@@ -1193,37 +1354,37 @@ static SNTConfigurator *sharedConfigurator = nil;
   }
 }
 
-- (NSData *)syncServerAuthRootsData {
+- (NSData*)syncServerAuthRootsData {
   return self.configState[kServerAuthRootsDataKey];
 }
 
-- (NSString *)syncServerAuthRootsFile {
+- (NSString*)syncServerAuthRootsFile {
   return self.configState[kServerAuthRootsFileKey];
 }
 
 - (BOOL)enableStatsCollection {
-  NSNumber *e = self.configState[kEnableStatsCollectionKey];
+  NSNumber* e = self.configState[kEnableStatsCollectionKey];
   return ([e boolValue] || [self statsOrganizationID].length > 0);
 }
 
-- (NSString *)statsOrganizationID {
+- (NSString*)statsOrganizationID {
   return self.configState[kStatsOrganizationID];
 }
 
-- (NSDate *)fullSyncLastSuccess {
+- (NSDate*)fullSyncLastSuccess {
   return self.syncState[kFullSyncLastSuccess];
 }
 
-- (void)setFullSyncLastSuccess:(NSDate *)fullSyncLastSuccess {
+- (void)setFullSyncLastSuccess:(NSDate*)fullSyncLastSuccess {
   [self updateSyncStateForKey:kFullSyncLastSuccess value:fullSyncLastSuccess];
   self.ruleSyncLastSuccess = fullSyncLastSuccess;
 }
 
-- (NSDate *)ruleSyncLastSuccess {
+- (NSDate*)ruleSyncLastSuccess {
   return self.syncState[kRuleSyncLastSuccess];
 }
 
-- (void)setRuleSyncLastSuccess:(NSDate *)ruleSyncLastSuccess {
+- (void)setRuleSyncLastSuccess:(NSDate*)ruleSyncLastSuccess {
   [self updateSyncStateForKey:kRuleSyncLastSuccess value:ruleSyncLastSuccess];
 }
 
@@ -1239,45 +1400,57 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (NSUInteger)fullSyncInterval {
-  NSNumber *interval = self.syncState[kFullSyncInterval];
+  NSNumber* interval = self.syncState[kFullSyncInterval];
   if (interval) {
     return [interval unsignedIntegerValue];
   }
   return kDefaultFullSyncInterval;
 }
 
+- (void)setSyncServerFullSyncInterval:(NSUInteger)interval {
+  // A value of 0 means "not provided" (e.g. server didn't set the field).
+  // Clear the key so the getter falls back to the default rather than storing a sentinel.
+  [self updateSyncStateForKey:kFullSyncInterval value:interval ? @(interval) : nil];
+}
+
 - (NSUInteger)pushNotificationsFullSyncInterval {
-  NSNumber *interval = self.syncState[kFCMFullSyncInterval];
+  NSNumber* interval = self.syncState[kFCMFullSyncInterval];
   if (interval) {
     return [interval unsignedIntegerValue];
   }
   return kDefaultPushNotificationsFullSyncInterval;
 }
 
-- (NSString *)machineOwner {
-  NSString *machineOwner = self.configState[kMachineOwnerKey];
+- (void)setSyncServerPushNotificationsFullSyncInterval:(NSUInteger)interval {
+  // A value of 0 means "not applicable" (e.g. sync v1). Clear the key so
+  // the getter falls back to the default rather than storing a sentinel.
+  [self updateSyncStateForKey:kFCMFullSyncInterval value:interval ? @(interval) : nil];
+}
+
+- (NSString*)machineOwner {
+  NSString* machineOwner = self.configState[kMachineOwnerKey];
   if (machineOwner) return machineOwner;
 
-  NSString *plistPath = self.configState[kMachineOwnerPlistFileKey];
-  NSString *plistKey = self.configState[kMachineOwnerPlistKeyKey];
+  NSString* plistPath = self.configState[kMachineOwnerPlistFileKey];
+  NSString* plistKey = self.configState[kMachineOwnerPlistKeyKey];
   if (plistPath.length && plistKey.length) {
-    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    NSDictionary* plist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
     machineOwner = [plist[plistKey] isKindOfClass:[NSString class]] ? plist[plistKey] : nil;
   }
 
   return machineOwner ?: @"";
 }
 
-- (NSArray<NSString *> *)machineOwnerGroups {
-  NSArray<NSString *> *machineOwnerGroups = self.configState[kMachineOwnerGroupsKey];
+- (NSArray<NSString*>*)machineOwnerGroups {
+  NSArray<NSString*>* machineOwnerGroups = self.configState[kMachineOwnerGroupsKey];
   if (machineOwnerGroups.count) return machineOwnerGroups;
 
-  NSString *plistPath = self.configState[kMachineOwnerPlistFileKey];
-  NSString *plistKey = self.configState[kMachineOwnerGroupsPlistKeyKey];
+  NSString* plistPath = self.configState[kMachineOwnerPlistFileKey];
+  NSString* plistKey = self.configState[kMachineOwnerGroupsPlistKeyKey];
   if (plistPath.length && plistKey.length) {
-    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    NSDictionary* plist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
     machineOwnerGroups = [plist[plistKey] isKindOfClass:[NSArray class]] ? plist[plistKey] : nil;
-    for (NSString *group in machineOwnerGroups) {
+    for (NSString* group in machineOwnerGroups) {
       if (![group isKindOfClass:[NSString class]]) {
         machineOwnerGroups = nil;
         break;
@@ -1288,15 +1461,15 @@ static SNTConfigurator *sharedConfigurator = nil;
   return machineOwnerGroups;
 }
 
-- (NSString *)machineID {
-  NSString *machineId = self.configState[kMachineIDKey];
+- (NSString*)machineID {
+  NSString* machineId = self.configState[kMachineIDKey];
   if (machineId) return machineId;
 
-  NSString *plistPath = self.configState[kMachineIDPlistFileKey];
-  NSString *plistKey = self.configState[kMachineIDPlistKeyKey];
+  NSString* plistPath = self.configState[kMachineIDPlistFileKey];
+  NSString* plistKey = self.configState[kMachineIDPlistKeyKey];
 
   if (plistPath && plistKey) {
-    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    NSDictionary* plist = [NSDictionary dictionaryWithContentsOfFile:plistPath];
     machineId = [plist[plistKey] isKindOfClass:[NSString class]] ? plist[plistKey] : nil;
   }
 
@@ -1304,7 +1477,7 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (SNTEventLogType)eventLogType {
-  NSString *logType = [self.configState[kEventLogType] lowercaseString];
+  NSString* logType = [self.configState[kEventLogType] lowercaseString];
   if ([logType isEqualToString:@"protobuf"]) {
     return SNTEventLogTypeProtobuf;
   } else if ([logType isEqualToString:@"protobufstream"]) {
@@ -1326,15 +1499,15 @@ static SNTConfigurator *sharedConfigurator = nil;
   }
 }
 
-- (NSString *)eventLogTypeRaw {
+- (NSString*)eventLogTypeRaw {
   return self.configState[kEventLogType] ?: @"file";
 }
 
-- (NSString *)eventLogPath {
+- (NSString*)eventLogPath {
   return self.configState[kEventLogPath] ?: @"/var/db/santa/santa.log";
 }
 
-- (NSString *)spoolDirectory {
+- (NSString*)spoolDirectory {
   return self.configState[kSpoolDirectory] ?: @"/var/db/santa/spool";
 }
 
@@ -1356,11 +1529,11 @@ static SNTConfigurator *sharedConfigurator = nil;
              : 15.0;
 }
 
-- (NSDictionary *)fileAccessPolicy {
+- (NSDictionary*)fileAccessPolicy {
   return self.configState[kFileAccessPolicy];
 }
 
-- (NSString *)fileAccessPolicyPlist {
+- (NSString*)fileAccessPolicyPlist {
   // This property is ignored when kFileAccessPolicy is set
   if (self.configState[kFileAccessPolicy]) {
     return nil;
@@ -1369,7 +1542,7 @@ static SNTConfigurator *sharedConfigurator = nil;
   }
 }
 
-- (NSString *)fileAccessBlockMessage {
+- (NSString*)fileAccessBlockMessage {
   return self.configState[kFileAccessBlockMessage];
 }
 
@@ -1420,17 +1593,17 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (BOOL)enableMachineIDDecoration {
-  NSNumber *number = self.configState[kEnableMachineIDDecoration];
+  NSNumber* number = self.configState[kEnableMachineIDDecoration];
   return number ? [number boolValue] : NO;
 }
 
 - (BOOL)enableCleanSyncEventUpload {
-  NSNumber *number = self.configState[kSyncEnableCleanSyncEventUpload];
+  NSNumber* number = self.configState[kSyncEnableCleanSyncEventUpload];
   return number ? [number boolValue] : NO;
 }
 
 - (BOOL)enableAllEventUpload {
-  NSNumber *n = self.syncState[kEnableAllEventUploadKey];
+  NSNumber* n = self.syncState[kEnableAllEventUploadKey];
   if (n) return [n boolValue];
 
   return [self.configState[kEnableAllEventUploadKey] boolValue];
@@ -1441,7 +1614,7 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (BOOL)disableUnknownEventUpload {
-  NSNumber *n = self.syncState[kDisableUnknownEventUploadKey];
+  NSNumber* n = self.syncState[kDisableUnknownEventUploadKey];
   if (n) return [n boolValue];
 
   return [self.configState[kDisableUnknownEventUploadKey] boolValue];
@@ -1456,13 +1629,13 @@ static SNTConfigurator *sharedConfigurator = nil;
 // return some subset rather than `nil`. Since `nil` effectively means to log
 // everything, returning it would be akin to "failing open" even though some
 // filter configuration was attempted.
-- (NSArray<NSString *> *)telemetry {
-  NSArray *configuredEvents = self.configState[kTelemetryKey];
+- (NSArray<NSString*>*)telemetry {
+  NSArray* configuredEvents = self.configState[kTelemetryKey];
   if (!configuredEvents) {
     return nil;
   }
 
-  NSMutableArray *events = [[NSMutableArray alloc] initWithCapacity:configuredEvents.count];
+  NSMutableArray* events = [[NSMutableArray alloc] initWithCapacity:configuredEvents.count];
 
   for (id event in configuredEvents) {
     if ([event isKindOfClass:[NSString class]]) {
@@ -1474,19 +1647,19 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (BOOL)ignoreOtherEndpointSecurityClients {
-  NSNumber *number = self.configState[kIgnoreOtherEndpointSecurityClients];
+  NSNumber* number = self.configState[kIgnoreOtherEndpointSecurityClients];
   return number ? [number boolValue] : NO;
 }
 
-- (NSString *)fcmProject {
+- (NSString*)fcmProject {
   return self.configState[kFCMProject];
 }
 
-- (NSString *)fcmEntity {
+- (NSString*)fcmEntity {
   return self.configState[kFCMEntity];
 }
 
-- (NSString *)fcmAPIKey {
+- (NSString*)fcmAPIKey {
   return self.configState[kFCMAPIKey];
 }
 
@@ -1494,44 +1667,141 @@ static SNTConfigurator *sharedConfigurator = nil;
   return (self.fcmProject.length && self.fcmEntity.length && self.fcmAPIKey.length);
 }
 
+- (BOOL)hasValidPushTokenChain {
+  if (!self.pushTokenChain) {
+    LOGW(@"Push token chain is not set");
+    return NO;
+  }
+  if (self.pushTokenChain.count != 2) {
+    LOGW(@"Push token chain has %ld tokens, expected 2", self.pushTokenChain.count);
+    return NO;
+  }
+  if (!self.pushTokenChain[0].length || !self.pushTokenChain[1].length) {
+    LOGW(@"Push token chain has empty tokens");
+    return NO;
+  }
+  return santa::NKeyTokenValidator(kTrustedNKeys, self.pushTokenChain[0], self.pushTokenChain[1])
+      .Validate();
+}
+
 - (BOOL)isSyncV2Enabled {
-  return santa::IsDomainPinned([self syncBaseURL]);
+  // Only the daemon can read / write to the sync state. Ensure there are no attempts to read this
+  // setting from non-daemon processes.
+  if (![[[NSProcessInfo processInfo] processName]
+          isEqualToString:@"com.northpolesec.santa.daemon"]) {
+    // This is a programming error
+    LOGE(@"Attempting to call isSyncV2Enabled from a non-daemon process");
+    [NSException
+         raise:@"Attempt to call isSyncV2Enabled from a non-daemon process"
+        format:@"isSyncV2Enabled called from: %@", [[NSProcessInfo processInfo] processName]];
+  }
+
+  if (santa::SNTIsLiteInstall()) {
+    return NO;
+  }
+
+  return santa::IsDomainPinned([self syncBaseURL]) || [self hasValidPushTokenChain];
 }
 
 - (BOOL)enablePushNotifications {
   // TODO: Consider supporting enablement from the sync server.
   // Check new key first, then fall back to deprecated key for backward compatibility
-  NSNumber *value = self.configState[kEnablePushNotifications];
+  NSNumber* value = self.configState[kEnablePushNotifications];
   if (value != nil) {
     return [value boolValue];
   }
-  NSNumber *deprecatedValue = self.configState[kEnableNATS];
+  NSNumber* deprecatedValue = self.configState[kEnableNATS];
   if (deprecatedValue != nil) {
     return [deprecatedValue boolValue];
   }
-  // Default to true when neither key is set, and SyncV2 is enabled.
-  if ([self isSyncV2Enabled]) {
-    return YES;
+  return YES;
+}
+
+- (void)setSyncServerRemovableMediaAction:(nullable NSString*)action {
+  [self updateSyncStateForKey:kRemovableMediaActionKey value:action];
+}
+
+- (SNTRemovableMediaAction)removableMediaAction {
+  // New keys take precedence
+  NSString* s = self.syncState[kRemovableMediaActionKey];
+  if (!s) s = self.configState[kRemovableMediaActionKey];
+  if (s) return ActionFromString(s);
+
+  // Deprecated sync state key (should be migrated, but handle gracefully)
+  NSNumber* syncBlock = self.syncState[kBlockUSBMountKey];
+  if (syncBlock) {
+    if (![syncBlock boolValue]) return SNTRemovableMediaActionAllow;
+    NSArray* flags = EnsureArrayOfStrings(self.syncState[kRemountUSBModeKey]);
+    return [flags count] > 0 ? SNTRemovableMediaActionRemount : SNTRemovableMediaActionBlock;
   }
-  return NO;
+
+  // Deprecated mobileconfig keys (can't migrate MDM-managed profiles)
+  if ([self.configState[kBlockUSBMountKey] boolValue]) {
+    NSArray* flags = EnsureArrayOfStrings(self.configState[kRemountUSBModeKey]);
+    return [flags count] > 0 ? SNTRemovableMediaActionRemount : SNTRemovableMediaActionBlock;
+  }
+
+  return SNTRemovableMediaActionAllow;
 }
 
-- (void)setSyncServerBlockUSBMount:(BOOL)enabled {
-  [self updateSyncStateForKey:kBlockUSBMountKey value:@(enabled)];
+- (void)setSyncServerRemovableMediaRemountFlags:(nullable NSArray<NSString*>*)flags {
+  [self updateSyncStateForKey:kRemovableMediaRemountFlagsKey value:flags];
 }
 
-- (BOOL)blockUSBMount {
-  NSNumber *n = self.syncState[kBlockUSBMountKey];
-  if (n) return [n boolValue];
+- (nullable NSArray<NSString*>*)removableMediaRemountFlags {
+  NSArray* flags = EnsureArrayOfStrings(self.syncState[kRemovableMediaRemountFlagsKey]);
+  if (flags) return flags;
 
-  return [self.configState[kBlockUSBMountKey] boolValue];
+  flags = EnsureArrayOfStrings(self.configState[kRemovableMediaRemountFlagsKey]);
+  if (flags) return flags;
+
+  // Fall back to deprecated key
+  flags = EnsureArrayOfStrings(self.syncState[kRemountUSBModeKey]);
+  if (flags) return flags;
+
+  return EnsureArrayOfStrings(self.configState[kRemountUSBModeKey]);
 }
 
-- (void)setSyncServerBannedNetworkMountBlockMessage:(NSString *)msg {
+- (void)setSyncServerEncryptedRemovableMediaAction:(nullable NSString*)action {
+  [self updateSyncStateForKey:kEncryptedRemovableMediaActionKey value:action];
+}
+
+- (SNTRemovableMediaAction)encryptedRemovableMediaAction {
+  NSString* s = self.syncState[kEncryptedRemovableMediaActionKey];
+  if (!s) s = self.configState[kEncryptedRemovableMediaActionKey];
+  if (s) return ActionFromString(s);
+
+  // No explicit encrypted policy — fall through to baseline
+  return [self removableMediaAction];
+}
+
+- (void)setSyncServerEncryptedRemovableMediaRemountFlags:(nullable NSArray<NSString*>*)flags {
+  [self updateSyncStateForKey:kEncryptedRemovableMediaRemountFlagsKey value:flags];
+}
+
+- (nullable NSArray<NSString*>*)encryptedRemovableMediaRemountFlags {
+  NSArray<NSString*>* args =
+      EnsureArrayOfStrings(self.syncState[kEncryptedRemovableMediaRemountFlagsKey]);
+  if (!args) {
+    args = EnsureArrayOfStrings(self.configState[kEncryptedRemovableMediaRemountFlagsKey]);
+  }
+  if (args) return args;
+
+  // If encrypted action is explicitly set, don't fall through to baseline flags.
+  // Remount with no flags = Allow (handled by device manager early return).
+  NSString* s = self.syncState[kEncryptedRemovableMediaActionKey];
+  if (!s) s = self.configState[kEncryptedRemovableMediaActionKey];
+  if (s) return nil;
+
+  // No encrypted override at all — fall through to baseline
+  return [self removableMediaRemountFlags];
+}
+
+- (void)setSyncServerBannedNetworkMountBlockMessage:(NSString*)msg {
   [self updateSyncStateForKey:kBannedNetworkMountBlockMessage value:msg];
 }
 
-- (nullable NSString *)bannedNetworkMountBlockMessage {
+- (nullable NSString*)bannedNetworkMountBlockMessage {
   return self.syncState[kBannedNetworkMountBlockMessage];
 }
 
@@ -1543,17 +1813,17 @@ static SNTConfigurator *sharedConfigurator = nil;
   return [self.syncState[kBlockNetworkMountKey] boolValue];
 }
 
-- (void)setSyncServerAllowedNetworkMountHosts:(NSArray<NSString *> *)args {
+- (void)setSyncServerAllowedNetworkMountHosts:(NSArray<NSString*>*)args {
   [self updateSyncStateForKey:kAllowedNetworkMountHosts value:args];
 }
 
-- (NSArray<NSString *> *)allowedNetworkMountHosts {
-  NSArray<NSString *> *hosts = self.syncState[kAllowedNetworkMountHosts];
+- (NSArray<NSString*>*)allowedNetworkMountHosts {
+  NSArray<NSString*>* hosts = self.syncState[kAllowedNetworkMountHosts];
   if (!hosts) {
     return nil;
   }
 
-  for (NSString *host in hosts) {
+  for (NSString* host in hosts) {
     if (![host isKindOfClass:[NSString class]]) {
       LOGE(@"Unexpected type in %@: %@", kAllowedNetworkMountHosts, [host class]);
       return nil;
@@ -1563,8 +1833,8 @@ static SNTConfigurator *sharedConfigurator = nil;
   return hosts;
 }
 
-- (void)setSyncServerOverrideFileAccessAction:(NSString *)action {
-  NSString *a = [action lowercaseString];
+- (void)setSyncServerOverrideFileAccessAction:(NSString*)action {
+  NSString* a = [action lowercaseString];
   if ([a isEqualToString:@"auditonly"] || [a isEqualToString:@"disable"] ||
       [a isEqualToString:@"none"] || [a isEqualToString:@""]) {
     [self updateSyncStateForKey:kOverrideFileAccessActionKey value:action];
@@ -1572,7 +1842,7 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 
 - (SNTOverrideFileAccessAction)overrideFileAccessAction {
-  NSString *action = [self.syncState[kOverrideFileAccessActionKey] lowercaseString];
+  NSString* action = [self.syncState[kOverrideFileAccessActionKey] lowercaseString];
 
   if (!action) {
     action = [self.configState[kOverrideFileAccessActionKey] lowercaseString];
@@ -1585,7 +1855,7 @@ static SNTConfigurator *sharedConfigurator = nil;
   if ([action isEqualToString:@"audit_only"] || [action isEqualToString:@"auditonly"]) {
     return SNTOverrideFileAccessActionAuditOnly;
   } else if ([action isEqualToString:@"disable"]) {
-    return SNTOverrideFileAccessActionDiable;
+    return SNTOverrideFileAccessActionDisable;
   } else {
     return SNTOverrideFileAccessActionNone;
   }
@@ -1596,12 +1866,19 @@ static SNTConfigurator *sharedConfigurator = nil;
 /// otherwise.
 ///
 - (BOOL)exportMetrics {
-  return [self metricFormat] != SNTMetricFormatTypeUnknown &&
-         ![self.configState[kMetricURL] isEqualToString:@""];
+  SNTMetricFormatType format = [self metricFormat];
+  if (format == SNTMetricFormatTypeUnknown) return NO;
+  // Proto format exports via the sync service; requires a configured SyncBaseURL.
+  if (format == SNTMetricFormatTypeProto) {
+    NSString* syncURL = self.configState[kSyncBaseURLKey];
+    return syncURL.length > 0;
+  }
+  NSString* url = self.configState[kMetricURL];
+  return url.length > 0;
 }
 
 - (SNTMetricFormatType)metricFormat {
-  NSString *normalized = [self.configState[kMetricFormat] lowercaseString];
+  NSString* normalized = [self.configState[kMetricFormat] lowercaseString];
 
   normalized = [normalized stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
 
@@ -1609,28 +1886,35 @@ static SNTConfigurator *sharedConfigurator = nil;
     return SNTMetricFormatTypeRawJSON;
   } else if ([normalized isEqualToString:@"monarchjson"]) {
     return SNTMetricFormatTypeMonarchJSON;
+  } else if ([normalized isEqualToString:@"proto"]) {
+    return SNTMetricFormatTypeProto;
+  } else if (normalized.length == 0 && santa::IsDomainPinned([self syncBaseURL])) {
+    return SNTMetricFormatTypeProto;
   } else {
     return SNTMetricFormatTypeUnknown;
   }
 }
 
-- (NSURL *)metricURL {
+- (NSURL*)metricURL {
+  if ([self metricFormat] == SNTMetricFormatTypeProto) {
+    return [self syncBaseURL];
+  }
   return [NSURL URLWithString:self.configState[kMetricURL]];
 }
 
-// Returns a default value of 30 (for 30 seconds).
+// Returns a default value of 30 (for 30 seconds), or 600 (10 minutes) for proto format.
 - (NSUInteger)metricExportInterval {
-  NSNumber *configuredInterval = self.configState[kMetricExportInterval];
+  NSNumber* configuredInterval = self.configState[kMetricExportInterval];
 
   if (configuredInterval == nil) {
-    return 30;
+    return [self metricFormat] == SNTMetricFormatTypeProto ? 600 : 30;
   }
   return [configuredInterval unsignedIntegerValue];
 }
 
 // Returns a default value of 30 (for 30 seconds).
 - (NSUInteger)metricExportTimeout {
-  NSNumber *configuredInterval = self.configState[kMetricExportTimeout];
+  NSNumber* configuredInterval = self.configState[kMetricExportTimeout];
 
   if (configuredInterval == nil) {
     return 30;
@@ -1638,12 +1922,12 @@ static SNTConfigurator *sharedConfigurator = nil;
   return [configuredInterval unsignedIntegerValue];
 }
 
-- (NSDictionary *)extraMetricLabels {
+- (NSDictionary*)extraMetricLabels {
   return self.configState[kMetricExtraLabels];
 }
 
-- (NSArray<NSString *> *)enabledProcessAnnotations {
-  NSArray<NSString *> *annotations = self.configState[kEnabledProcessAnnotations];
+- (NSArray<NSString*>*)enabledProcessAnnotations {
+  NSArray<NSString*>* annotations = self.configState[kEnabledProcessAnnotations];
   for (id annotation in annotations) {
     if (![annotation isKindOfClass:[NSString class]]) {
       return nil;
@@ -1652,33 +1936,88 @@ static SNTConfigurator *sharedConfigurator = nil;
   return annotations;
 }
 
+- (NSArray<NSString*>*)allowedSantaCommands {
+  NSArray* commands = self.configState[kAllowedSantaCommandsKey];
+  if (!commands) {
+    return nil;
+  }
+
+  NSMutableArray<NSString*>* filtered = [[NSMutableArray alloc] initWithCapacity:commands.count];
+
+  for (id command in commands) {
+    if ([command isKindOfClass:[NSString class]]) {
+      [filtered addObject:command];
+    } else {
+      LOGW(@"AllowedSantaCommands contains non-string value, ignoring: %@", [command class]);
+    }
+  }
+
+  return filtered;
+}
+
 #pragma mark - Private
 
 ///
 ///  Update the syncState. Triggers a KVO event for all dependents.
 ///
-- (void)updateSyncStateForKey:(NSString *)key value:(id)value {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    NSMutableDictionary *syncState = self.syncState.mutableCopy;
+///  This operation blocks to allow the caller to read the written values
+///  immediately after the call completes.
+///
+- (void)updateSyncStateForKey:(NSString*)key value:(id)value {
+  void (^block)(void) = ^{
+    if (self.batchedSyncState) {
+      self.batchedSyncState[key] = value;
+      return;
+    }
+    NSMutableDictionary* syncState = self.syncState.mutableCopy;
     syncState[key] = value;
     self.syncState = syncState;
     [self saveSyncStateToDisk];
-  });
+  };
+  // Avoid deadlocks by directly calling the block when already running on the
+  // main thread.
+  if ([NSThread isMainThread]) {
+    block();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), block);
+  }
+}
+
+- (BOOL)performSyncStateBatch:(void(NS_NOESCAPE ^)(void))block {
+  __block BOOL committed = NO;
+  void (^run)(void) = ^{
+    if (self.batchedSyncState != nil) {
+      NSAssert(NO, @"Sync-state batches do not nest");
+      LOGE(@"Sync-state batches do not nest; skipping nested batch");
+      return;
+    }
+    self.batchedSyncState = self.syncState.mutableCopy;
+    block();
+    self.syncState = self.batchedSyncState;
+    self.batchedSyncState = nil;
+    committed = [self saveSyncStateToDisk];
+  };
+  if ([NSThread isMainThread]) {
+    run();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), run);
+  }
+  return committed;
 }
 
 ///
 ///  Read the saved syncState.
 ///
-- (NSMutableDictionary *)readSyncStateFromDisk {
+- (NSMutableDictionary*)readSyncStateFromDisk {
   if (!self.syncStateAccessAuthorizerBlock()) {
     return nil;
   }
 
-  NSMutableDictionary *syncState =
+  NSMutableDictionary* syncState =
       [NSMutableDictionary dictionaryWithContentsOfFile:self.syncStateFilePath];
-  for (NSString *key in syncState.allKeys) {
+  for (NSString* key in syncState.allKeys) {
     if (self.syncServerKeyTypes[key] == [NSRegularExpression class]) {
-      NSString *pattern = [syncState[key] isKindOfClass:[NSString class]] ? syncState[key] : nil;
+      NSString* pattern = [syncState[key] isKindOfClass:[NSString class]] ? syncState[key] : nil;
       syncState[key] = [self expressionForPattern:pattern];
     } else if (![syncState[key] isKindOfClass:self.syncServerKeyTypes[key]]) {
       syncState[key] = nil;
@@ -1695,62 +2034,124 @@ static SNTConfigurator *sharedConfigurator = nil;
 ///  Returns YES if any keys were migrated. Otherwise NO.
 ///
 - (BOOL)migrateDeprecatedSyncStateKeys {
-  // Currently only one key to migrate
-  if (!self.syncState[kSyncCleanRequiredDeprecated]) {
+  BOOL migrated = NO;
+  NSMutableDictionary* syncState = self.syncState.mutableCopy;
+
+  // Migrate kSyncCleanRequiredDeprecated → kSyncTypeRequired
+  if (syncState[kSyncCleanRequiredDeprecated]) {
+    if (!syncState[kSyncTypeRequired]) {
+      syncState[kSyncTypeRequired] = [syncState[kSyncCleanRequiredDeprecated] boolValue]
+                                         ? @(SNTSyncTypeClean)
+                                         : @(SNTSyncTypeNormal);
+    }
+    syncState[kSyncCleanRequiredDeprecated] = nil;
+    migrated = YES;
+  }
+
+  // Migrate BlockUSBMount + RemountUSBMode → RemovableMediaAction + RemovableMediaRemountFlags
+  if (syncState[kBlockUSBMountKey]) {
+    if (!syncState[kRemovableMediaActionKey]) {
+      if ([syncState[kBlockUSBMountKey] boolValue]) {
+        NSArray* flags = EnsureArrayOfStrings(syncState[kRemountUSBModeKey]);
+        syncState[kRemovableMediaActionKey] = [flags count] > 0 ? @"Remount" : @"Block";
+        if ([flags count] > 0) {
+          syncState[kRemovableMediaRemountFlagsKey] = flags;
+        }
+      } else {
+        syncState[kRemovableMediaActionKey] = @"Allow";
+      }
+    }
+    syncState[kBlockUSBMountKey] = nil;
+    syncState[kRemountUSBModeKey] = nil;
+    migrated = YES;
+  }
+
+  if (migrated) {
+    self.syncState = syncState;
+  }
+
+  return migrated;
+}
+
+///
+///  Saves the current effective syncState to disk. Returns YES if the write
+///  succeeded; NO if the authorizer denied the operation or the underlying
+///  file write failed.
+///
+- (BOOL)saveSyncStateToDisk {
+  if (!self.syncStateAccessAuthorizerBlock()) {
     return NO;
   }
 
-  NSMutableDictionary *syncState = self.syncState.mutableCopy;
-
-  // If the kSyncTypeRequired key exists, its current value will take precedence.
-  // Otherwise, migrate the old value to be compatible with the new logic.
-  if (!self.syncState[kSyncTypeRequired]) {
-    syncState[kSyncTypeRequired] = [self.syncState[kSyncCleanRequiredDeprecated] boolValue]
-                                       ? @(SNTSyncTypeClean)
-                                       : @(SNTSyncTypeNormal);
-  }
-
-  // Delete the deprecated key
-  syncState[kSyncCleanRequiredDeprecated] = nil;
-
-  self.syncState = syncState;
-
-  return YES;
-}
-
-///
-///  Saves the current effective syncState to disk.
-///
-- (void)saveSyncStateToDisk {
-  if (!self.syncStateAccessAuthorizerBlock()) {
-    return;
-  }
-
-  NSMutableDictionary *syncState = self.syncState.mutableCopy;
+  NSMutableDictionary* syncState = self.syncState.mutableCopy;
   syncState[kAllowedPathRegexKey] = [syncState[kAllowedPathRegexKey] pattern];
   syncState[kBlockedPathRegexKey] = [syncState[kBlockedPathRegexKey] pattern];
-  [syncState writeToFile:self.syncStateFilePath atomically:YES];
+  if (![syncState writeToFile:self.syncStateFilePath atomically:YES]) {
+    LOGE(@"Failed to write sync state to %@", self.syncStateFilePath);
+    return NO;
+  }
   [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions : @0600}
                                    ofItemAtPath:self.syncStateFilePath
                                           error:NULL];
+  return YES;
 }
 
 - (void)clearSyncState {
-  self.syncState = [NSMutableDictionary dictionary];
-  // TODO: Start a timer to flush the state to disk. On startup, Santa should
-  // check for the presence of the state file and, if no SyncBaseURL is
-  // configured, start the timer to clear sync state and flush to disk.
+  // Intentionally not gated on `syncStateAccessAuthorizerBlock`: the authorizer
+  // requires `syncBaseURL != nil`, but the SNTSyncdQueue caller invokes this
+  // method precisely *because* `syncBaseURL` went to nil. Gating here would
+  // make the cleanup unreachable in production. Disk removal still requires
+  // root, which santad already has.
+  void (^block)(void) = ^{
+    if (self.batchedSyncState) {
+      [self.batchedSyncState removeAllObjects];
+      return;
+    }
+    self.syncState = [NSMutableDictionary dictionary];
+    [[NSFileManager defaultManager] removeItemAtPath:self.syncStateFilePath error:NULL];
+  };
+  if ([NSThread isMainThread]) {
+    block();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), block);
+  }
 }
 
-- (NSArray *)entitlementsPrefixFilter {
+- (NSArray*)entitlementsPrefixFilter {
   return EnsureArrayOfStrings(self.configState[kEntitlementsPrefixFilterKey]);
 }
 
-- (NSArray *)entitlementsTeamIDFilter {
+- (NSArray*)entitlementsTeamIDFilter {
   return EnsureArrayOfStrings(self.configState[kEntitlementsTeamIDFilterKey]);
 }
 
-- (void)migrateDeprecatedStatsStatePath:(NSString *)oldPath {
+- (NSArray*)telemetryFilterExpressions {
+  NSMutableArray* merged = [NSMutableArray array];
+
+  NSArray* configExpressions =
+      EnsureArrayOfStrings(self.configState[kTelemetryFilterExpressionsKey]);
+  if (configExpressions) [merged addObjectsFromArray:configExpressions];
+
+  NSArray* syncExpressions = EnsureArrayOfStrings(self.syncState[kTelemetryFilterExpressionsKey]);
+  if (syncExpressions) [merged addObjectsFromArray:syncExpressions];
+
+  return merged.count ? [merged copy] : nil;
+}
+
+- (void)setSyncServerTelemetryFilterExpressions:(NSArray<NSString*>*)expressions {
+  [self updateSyncStateForKey:kTelemetryFilterExpressionsKey
+                        value:EnsureArrayOfStrings(expressions)];
+}
+
+- (NSArray<SNTCELFallbackRule*>*)celFallbackRules {
+  return [SNTCELFallbackRule deserializeArray:self.syncState[kCELFallbackRulesKey]];
+}
+
+- (void)setSyncServerCELFallbackRules:(NSArray<SNTCELFallbackRule*>*)rules {
+  [self updateSyncStateForKey:kCELFallbackRulesKey value:[SNTCELFallbackRule serializeArray:rules]];
+}
+
+- (void)migrateDeprecatedStatsStatePath:(NSString*)oldPath {
   if (!self.stateAccessAuthorizerBlock()) {
     return;
   }
@@ -1760,14 +2161,14 @@ static SNTConfigurator *sharedConfigurator = nil;
     return;
   }
 
-  NSDictionary *oldState = [NSDictionary dictionaryWithContentsOfFile:oldPath];
+  NSDictionary* oldState = [NSDictionary dictionaryWithContentsOfFile:oldPath];
   if (!oldState) {
     return;
   }
 
   if ([oldState[kStateStatsLastSubmissionAttemptKey] isKindOfClass:[NSDate class]] &&
       [oldState[kStateStatsLastSubmissionVersionKey] isKindOfClass:[NSString class]]) {
-    NSDictionary *newState = @{
+    NSDictionary* newState = @{
       kStateStatsKey : @{
         kStateStatsLastSubmissionAttemptKey : oldState[kStateStatsLastSubmissionAttemptKey],
         kStateStatsLastSubmissionVersionKey : oldState[kStateStatsLastSubmissionVersionKey],
@@ -1780,28 +2181,28 @@ static SNTConfigurator *sharedConfigurator = nil;
     }
   }
 
-  NSError *err;
+  NSError* err;
   if (![[NSFileManager defaultManager] removeItemAtPath:oldPath error:&err]) {
     LOGW(@"Unable to remove old state file: %@", err);
   }
 }
 
-- (NSDictionary *)readStateFromDisk {
+- (NSDictionary*)readStateFromDisk {
   if (!self.stateAccessAuthorizerBlock()) {
     return nil;
   }
 
-  NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:self.stateFilePath];
+  NSDictionary* state = [NSDictionary dictionaryWithContentsOfFile:self.stateFilePath];
   if (!state) {
     return nil;
   }
 
   // This acts as a filter, populated only with known state file data
   // so that unknown state data is removed.
-  NSMutableDictionary *newState = [NSMutableDictionary dictionary];
+  NSMutableDictionary* newState = [NSMutableDictionary dictionary];
 
   if ([state[kStateStatsKey] isKindOfClass:[NSDictionary class]]) {
-    NSDictionary *stats = state[kStateStatsKey];
+    NSDictionary* stats = state[kStateStatsKey];
     if ([stats[kStateStatsLastSubmissionAttemptKey] isKindOfClass:[NSDate class]] &&
         [stats[kStateStatsLastSubmissionVersionKey] isKindOfClass:[NSString class]]) {
       _lastStatsSubmissionTimestamp = stats[kStateStatsLastSubmissionAttemptKey];
@@ -1826,7 +2227,7 @@ static SNTConfigurator *sharedConfigurator = nil;
   return newState;
 }
 
-- (void)saveStatsSubmissionAttemptTime:(NSDate *)timestamp version:(NSString *)version {
+- (void)saveStatsSubmissionAttemptTime:(NSDate*)timestamp version:(NSString*)version {
   @synchronized(self) {
     [self updateStateSynchronizedKey:kStateStatsKey
                                value:@{
@@ -1839,8 +2240,8 @@ static SNTConfigurator *sharedConfigurator = nil;
   _lastStatsSubmissionVersion = version;
 }
 
-- (void)updateStateSynchronizedKey:(NSString *)key value:(id)value {
-  NSMutableDictionary *newState = [self.state mutableCopy];
+- (void)updateStateSynchronizedKey:(NSString*)key value:(id)value {
+  NSMutableDictionary* newState = [self.state mutableCopy];
 
   newState[key] = value;
   self.state = newState;
@@ -1848,7 +2249,7 @@ static SNTConfigurator *sharedConfigurator = nil;
   [self saveStateToDiskSynchronized:self.state];
 }
 
-- (BOOL)saveStateToDiskSynchronized:(NSDictionary *)state {
+- (BOOL)saveStateToDiskSynchronized:(NSDictionary*)state {
   if (!self.stateAccessAuthorizerBlock()) {
     return NO;
   }
@@ -1865,28 +2266,36 @@ static SNTConfigurator *sharedConfigurator = nil;
 
 #pragma mark - Private Defaults Methods
 
-- (NSRegularExpression *)expressionForPattern:(NSString *)pattern {
+- (NSRegularExpression*)expressionForPattern:(NSString*)pattern {
   if (!pattern) return nil;
   if (![pattern hasPrefix:@"^"]) pattern = [@"^" stringByAppendingString:pattern];
   return [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:NULL];
 }
 
-- (void)applyOverrides:(NSMutableDictionary *)forcedConfig {
-  // Overrides should only be applied under debug builds.
+// Whether the debug-only config-override-file mechanism is active in this process.
+// Off by default under xctest so override values don't leak into tests; opt in per
+// test with `bazel test --test_env=ENABLE_CONFIG_OVERRIDES=1 ...`.
+- (BOOL)overridesEnabled {
 #ifdef DEBUG
-  if ([[[NSProcessInfo processInfo] processName] isEqualToString:@"xctest"] &&
-      ![[[NSProcessInfo processInfo] environment] objectForKey:@"ENABLE_CONFIG_OVERRIDES"]) {
-    // By default, config overrides are not applied when running tests to help
-    // mitigate potential issues due to unexpected config values. This behavior
-    // can be overriden if desired by using the env variable: `ENABLE_CONFIG_OVERRIDES`.
-    //
-    // E.g.:
-    //   bazel test --test_env=ENABLE_CONFIG_OVERRIDES=1 ...other test args...
+  if (![[[NSProcessInfo processInfo] processName] isEqualToString:@"xctest"]) {
+    return YES;
+  } else {
+    return
+        [[[NSProcessInfo processInfo] environment] objectForKey:@"ENABLE_CONFIG_OVERRIDES"] != nil;
+  }
+#else
+  return NO;
+#endif
+}
+
+- (void)applyOverrides:(NSMutableDictionary*)forcedConfig {
+  if (![self overridesEnabled]) {
     return;
   }
 
-  NSDictionary *overrides = [NSDictionary dictionaryWithContentsOfFile:kConfigOverrideFilePath];
-  for (NSString *key in overrides) {
+#ifdef DEBUG
+  NSDictionary* overrides = [NSDictionary dictionaryWithContentsOfFile:kConfigOverrideFilePath];
+  for (NSString* key in overrides) {
     id obj = overrides[key];
     if (![obj isKindOfClass:self.forcedConfigKeyTypes[key]] &&
         !(self.forcedConfigKeyTypes[key] == [NSRegularExpression class] &&
@@ -1897,14 +2306,14 @@ static SNTConfigurator *sharedConfigurator = nil;
     forcedConfig[key] = obj;
 
     if (self.forcedConfigKeyTypes[key] == [NSRegularExpression class]) {
-      NSString *pattern = [obj isKindOfClass:[NSString class]] ? obj : nil;
+      NSString* pattern = [obj isKindOfClass:[NSString class]] ? obj : nil;
       forcedConfig[key] = [self expressionForPattern:pattern];
     }
   }
 #endif
 }
 
-- (id)overriderValue:(id)value forKey:(NSString *)key {
+- (id)overriderValue:(id)value forKey:(NSString*)key {
   // Overrides should only be applied under debug builds.
   id overrideValue = value;
 #ifdef DEBUG
@@ -1914,14 +2323,14 @@ static SNTConfigurator *sharedConfigurator = nil;
   return overrideValue;
 }
 
-- (NSMutableDictionary *)readForcedConfig {
-  NSMutableDictionary *forcedConfig = [NSMutableDictionary dictionary];
-  for (NSString *key in self.forcedConfigKeyTypes) {
+- (NSMutableDictionary*)readForcedConfig {
+  NSMutableDictionary* forcedConfig = [NSMutableDictionary dictionary];
+  for (NSString* key in self.forcedConfigKeyTypes) {
     id obj = [self forcedConfigValueForKey:key];
     forcedConfig[key] = [obj isKindOfClass:self.forcedConfigKeyTypes[key]] ? obj : nil;
     // Create the regex objects now
     if (self.forcedConfigKeyTypes[key] == [NSRegularExpression class]) {
-      NSString *pattern = [obj isKindOfClass:[NSString class]] ? obj : nil;
+      NSString* pattern = [obj isKindOfClass:[NSString class]] ? obj : nil;
       forcedConfig[key] = [self expressionForPattern:pattern];
     }
   }
@@ -1937,7 +2346,7 @@ static SNTConfigurator *sharedConfigurator = nil;
   return forcedConfig;
 }
 
-- (id)forcedConfigValueForKey:(NSString *)key {
+- (id)forcedConfigValueForKey:(NSString*)key {
   CFStringRef keyRef = (__bridge CFStringRef)key;
   if (CFPreferencesAppValueIsForced(keyRef, kMobileConfigDomain)) {
     return CFBridgingRelease(CFPreferencesCopyAppValue(keyRef, kMobileConfigDomain));
@@ -1947,16 +2356,18 @@ static SNTConfigurator *sharedConfigurator = nil;
 
 - (void)startWatchingDefaults {
   // santactl is not a long running daemon, it does not need to watch for config changes.
-  NSString *processName = [[NSProcessInfo processInfo] processName];
+  NSString* processName = [[NSProcessInfo processInfo] processName];
   if ([processName isEqualToString:@"santactl"]) return;
   [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(defaultsChanged:)
                                                name:NSUserDefaultsDidChangeNotification
                                              object:nil];
 #ifdef DEBUG
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    [self watchOverridesFile];
-  });
+  if ([self overridesEnabled]) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      [self watchOverridesFile];
+    });
+  }
 #endif
 }
 
@@ -1993,7 +2404,7 @@ static SNTConfigurator *sharedConfigurator = nil;
 }
 #endif
 
-- (void)defaultsChanged:(void *)v {
+- (void)defaultsChanged:(void*)v {
   SEL handleChange = @selector(handleChange);
   [NSObject cancelPreviousPerformRequestsWithTarget:self selector:handleChange object:nil];
   [self performSelector:handleChange withObject:nil afterDelay:1.0f];
@@ -2008,18 +2419,18 @@ static SNTConfigurator *sharedConfigurator = nil;
 
 #pragma mark - Config Validation
 
-- (nullable NSArray *)validateConfiguration {
-  NSMutableArray *errors = [NSMutableArray array];
+- (nullable NSArray*)validateConfiguration {
+  NSMutableArray* errors = [NSMutableArray array];
 
-  [self.defaults.dictionaryRepresentation enumerateKeysAndObjectsUsingBlock:^(NSString *key, id obj,
-                                                                              BOOL *stop) {
+  [self.defaults.dictionaryRepresentation enumerateKeysAndObjectsUsingBlock:^(NSString* key, id obj,
+                                                                              BOOL* stop) {
     // If the key is not forced it will be ignored, so we don't need to validate
     // it. This also has the effect of removing Apple keys that are present in
     // the user defaults preferences.
     if (!CFPreferencesAppValueIsForced((__bridge CFStringRef)key, kMobileConfigDomain)) return;
 
     // If the key is a 'standard' configuration profile key, skip it.
-    static NSArray *profileKeys = @[
+    static NSArray* profileKeys = @[
       @"_manualProfile",
       @"PayloadUUID",
     ];
@@ -2053,28 +2464,96 @@ static SNTConfigurator *sharedConfigurator = nil;
     // If the key is StaticRules, validate the passed in rules.
     if ([key isEqualToString:kStaticRulesKey]) {
       // We've already validated that `value` is an NSArray
-      [errors addObjectsFromArray:[self validateStaticRules:(NSArray *)value]];
+      [errors addObjectsFromArray:[self validateStaticRules:(NSArray*)value]];
+    }
+
+    // If the key is FileAccessPolicy, validate the FAA policy configuration.
+    if ([key isEqualToString:kFileAccessPolicy]) {
+      // We've already validated that `value` is an NSDictionary
+      [errors addObjectsFromArray:[self validateFileAccessPolicy:(NSDictionary*)value]];
+    }
+
+    // If the key is FileAccessPolicyPlist, load and validate the referenced file.
+    // Note: FileAccessPolicyPlist is ignored when FileAccessPolicy is set.
+    if ([key isEqualToString:kFileAccessPolicyPlist] &&
+        !CFPreferencesAppValueIsForced((__bridge CFStringRef)kFileAccessPolicy,
+                                       kMobileConfigDomain)) {
+      // We've already validated that `value` is an NSString
+      [errors addObjectsFromArray:[self validateFileAccessPolicyPlist:(NSString*)value]];
     }
   }];
   return errors;
 }
 
-- (NSArray *)validateStaticRules:(NSArray *)rules {
-  NSMutableArray *errors = [NSMutableArray array];
-  [rules enumerateObjectsUsingBlock:^(id rule, NSUInteger idx, BOOL *stop) {
+- (NSArray*)validateStaticRules:(NSArray*)rules {
+  NSMutableArray* errors = [NSMutableArray array];
+  [rules enumerateObjectsUsingBlock:^(id rule, NSUInteger idx, BOOL* stop) {
     if (![rule isKindOfClass:[NSDictionary class]]) {
       [errors addObject:[NSString stringWithFormat:@"StaticRule at index %lu has bad type: %@", idx,
                                                    [rule class]]];
       return;
     }
 
-    NSError *error;
+    NSError* error;
     (void)[[SNTRule alloc] initStaticRuleWithDictionary:rule error:&error];
     if (error) {
       [errors addObject:[NSString stringWithFormat:@"StaticRule at index %lu is invalid: %@", idx,
                                                    error.localizedDescription]];
     }
   }];
+  return errors;
+}
+
+- (NSArray*)validateFileAccessPolicy:(NSDictionary*)policy {
+  NSMutableArray* errors = [NSMutableArray array];
+
+  // First validate top-level config structure.
+  NSError* error;
+  if (!santa::WatchItems::IsValidConfig(policy, &error)) {
+    [errors addObject:[NSString stringWithFormat:@"FileAccessPolicy: %@",
+                                                 error.localizedDescription ?: @"Unknown error"]];
+  }
+
+  // Then validate each rule individually to report per-rule errors.
+  NSDictionary* watchItems = policy[kWatchItemConfigKeyWatchItems];
+  NSString* policyVersion = policy[kWatchItemConfigKeyVersion];
+  if ([watchItems isKindOfClass:[NSDictionary class]]) {
+    for (NSString* name in watchItems) {
+      if (![watchItems[name] isKindOfClass:[NSDictionary class]]) {
+        [errors addObject:[NSString stringWithFormat:@"FileAccessPolicy rule '%@' is invalid: "
+                                                     @"Value must be a dictionary",
+                                                     name]];
+        continue;
+      }
+      NSError* ruleError;
+      if (!santa::WatchItems::IsValidRule(name, watchItems[name], &ruleError, policyVersion)) {
+        [errors addObject:[NSString
+                              stringWithFormat:@"FileAccessPolicy rule '%@' is invalid: %@", name,
+                                               ruleError.localizedDescription ?: @"Unknown error"]];
+      }
+    }
+  }
+
+  return errors;
+}
+
+- (NSArray*)validateFileAccessPolicyPlist:(NSString*)path {
+  NSMutableArray* errors = [NSMutableArray array];
+
+  if (!path.length) {
+    [errors addObject:@"FileAccessPolicyPlist: Path is empty"];
+    return errors;
+  }
+
+  NSDictionary* policy = [NSDictionary dictionaryWithContentsOfFile:path];
+  if (!policy) {
+    [errors addObject:[NSString stringWithFormat:@"FileAccessPolicyPlist: Unable to read plist "
+                                                 @"at path '%@'",
+                                                 path]];
+    return errors;
+  }
+
+  [errors addObjectsFromArray:[self validateFileAccessPolicy:policy]];
   return errors;
 }
 

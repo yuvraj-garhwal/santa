@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -30,16 +30,17 @@
   return YES;
 }
 
-- (void)encodeWithCoder:(NSCoder *)coder {
+- (void)encodeWithCoder:(NSCoder*)coder {
   [super encodeWithCoder:coder];
   ENCODE(coder, accessedPath);
   ENCODE(coder, ruleVersion);
   ENCODE(coder, ruleName);
   ENCODE(coder, process);
   ENCODE_BOXABLE(coder, decision);
+  ENCODE_BOXABLE(coder, ruleId);
 }
 
-- (instancetype)initWithCoder:(NSCoder *)decoder {
+- (instancetype)initWithCoder:(NSCoder*)decoder {
   self = [super initWithCoder:decoder];
   if (self) {
     DECODE(decoder, ruleVersion, NSString);
@@ -47,16 +48,17 @@
     DECODE(decoder, accessedPath, NSString);
     DECODE(decoder, process, SNTStoredFileAccessProcess);
     DECODE_SELECTOR(decoder, decision, NSNumber, intValue);
+    DECODE_SELECTOR(decoder, ruleId, NSNumber, longLongValue);
   }
   return self;
 }
 
-- (NSString *)description {
+- (NSString*)description {
   return [NSString stringWithFormat:@"SNTStoredFileAccessEvent[%@]: Accessed: %@, By: %@", self.idx,
                                     self.accessedPath, self.process];
 }
 
-- (NSString *)uniqueID {
+- (NSString*)uniqueID {
   // NB: Not using `accessedPath` as part of the uniqe ID to prevent a noisy
   // rule from generating a large number of events to upload.
   return [NSString stringWithFormat:@"%@|%@|%@", _ruleName, _ruleVersion, _process.fileSHA256];
@@ -74,7 +76,7 @@
   return YES;
 }
 
-- (void)encodeWithCoder:(NSCoder *)coder {
+- (void)encodeWithCoder:(NSCoder*)coder {
   ENCODE(coder, filePath);
   ENCODE(coder, cdhash);
   ENCODE(coder, fileSHA256);
@@ -86,7 +88,7 @@
   ENCODE(coder, parent);
 }
 
-- (instancetype)initWithCoder:(NSCoder *)decoder {
+- (instancetype)initWithCoder:(NSCoder*)decoder {
   self = [super init];
   if (self) {
     DECODE(decoder, filePath, NSString);
@@ -102,7 +104,7 @@
   return self;
 }
 
-- (NSString *)description {
+- (NSString*)description {
   return [NSString
       stringWithFormat:@"SNTStoredFileAccessProcess (pid: %@): %@", self.pid, self.filePath];
 }

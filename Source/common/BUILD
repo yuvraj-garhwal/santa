@@ -15,7 +15,7 @@ proto_library(
     name = "santa_proto",
     srcs = ["santa.proto"],
     deps = [
-        "//Source/santad/ProcessTree:process_tree_proto",
+        "//Source/common/processtree:process_tree_proto",
         "@protobuf//:any_proto",
         "@protobuf//:timestamp_proto",
     ],
@@ -26,13 +26,24 @@ cc_proto_library(
     deps = [":santa_proto"],
 )
 
-# Note: Simple wrapper for a `cc_proto_library` target which cannot be directly
-# depended upon by an `objc_library` target.
-cc_library(
-    name = "santa_cc_proto_library_wrapper",
-    hdrs = ["santa_proto_include_wrapper.h"],
+objc_library(
+    name = "PowerMonitor",
+    srcs = ["PowerMonitor.mm"],
+    hdrs = ["PowerMonitor.h"],
+    sdk_frameworks = [
+        "IOKit",
+    ],
     deps = [
-        ":santa_cc_proto",
+        ":PassKey",
+        ":SNTLogging",
+    ],
+)
+
+santa_unit_test(
+    name = "PowerMonitorTest",
+    srcs = ["PowerMonitorTest.mm"],
+    deps = [
+        ":PowerMonitor",
     ],
 )
 
@@ -49,6 +60,27 @@ objc_library(
     name = "Pinning",
     srcs = ["Pinning.mm"],
     hdrs = ["Pinning.h"],
+)
+
+objc_library(
+    name = "NKeyTokenValidator",
+    srcs = ["NKeyTokenValidator.mm"],
+    hdrs = ["NKeyTokenValidator.h"],
+    deps = [
+        ":SNTLogging",
+        ":String",
+        "@boringssl//:crypto",
+        "@nats_c//:nats",
+    ],
+)
+
+santa_unit_test(
+    name = "NKeyTokenValidatorTest",
+    srcs = ["NKeyTokenValidatorTest.mm"],
+    deps = [
+        ":NKeyTokenValidator",
+        "@boringssl//:crypto",
+    ],
 )
 
 objc_library(
@@ -115,9 +147,11 @@ santa_unit_test(
     ],
 )
 
-cc_library(
+objc_library(
     name = "AuditUtilities",
+    srcs = ["AuditUtilities.mm"],
     hdrs = ["AuditUtilities.h"],
+    sdk_dylibs = ["bsm"],
 )
 
 # This target shouldn't be used directly.
@@ -213,6 +247,15 @@ objc_library(
 objc_library(
     name = "String",
     hdrs = ["String.h"],
+)
+
+objc_library(
+    name = "CSOpsHelper",
+    srcs = ["CSOpsHelper.mm"],
+    hdrs = ["CSOpsHelper.h"],
+    deps = [
+        ":String",
+    ],
 )
 
 objc_library(
@@ -449,6 +492,16 @@ objc_library(
 )
 
 objc_library(
+    name = "SNTLiteDetector",
+    srcs = ["SNTLiteDetector.mm"],
+    hdrs = ["SNTLiteDetector.h"],
+    module_name = "santa_common_SNTLiteDetector",
+    deps = [
+        ":SNTCommonEnums",
+    ],
+)
+
+objc_library(
     name = "SNTConfigurator",
     srcs = ["SNTConfigurator.mm"],
     hdrs = ["SNTConfigurator.h"],
@@ -457,14 +510,19 @@ objc_library(
         "Foundation",
     ],
     deps = [
+        ":NKeyTokenValidator",
         ":Pinning",
+        ":SNTCELFallbackRule",
         ":SNTCommonEnums",
         ":SNTExportConfiguration",
+        ":SNTLiteDetector",
         ":SNTLogging",
         ":SNTModeTransition",
         ":SNTRule",
         ":SNTStrengthify",
         ":SNTSystemInfo",
+        "//Source/common/faa:WatchItems",
+        "//Source/common/ne:SNTSyncNetworkExtensionSettings",
     ],
 )
 
@@ -475,9 +533,11 @@ objc_library(
     module_name = "santa_common_SNTConfigBundle",
     deps = [
         ":CoderMacros",
+        ":SNTCELFallbackRule",
         ":SNTCommonEnums",
         ":SNTExportConfiguration",
         ":SNTModeTransition",
+        "//Source/common/ne:SNTSyncNetworkExtensionSettings",
     ],
 )
 
@@ -489,6 +549,7 @@ santa_unit_test(
         ":SNTConfigBundle",
         ":SNTExportConfiguration",
         ":SNTModeTransition",
+        "//Source/common/ne:SNTSyncNetworkExtensionSettings",
     ],
 )
 
@@ -587,6 +648,19 @@ objc_library(
 )
 
 objc_library(
+    name = "SNTCELFallbackRule",
+    srcs = ["SNTCELFallbackRule.mm"],
+    hdrs = ["SNTCELFallbackRule.h"],
+    sdk_frameworks = [
+        "Foundation",
+    ],
+    deps = [
+        ":CoderMacros",
+        ":SNTLogging",
+    ],
+)
+
+objc_library(
     name = "SNTRule",
     srcs = ["SNTRule.mm"],
     hdrs = ["SNTRule.h"],
@@ -628,6 +702,7 @@ objc_library(
     deps = [
         ":CoderMacros",
         ":SNTCommonEnums",
+        ":String",
     ],
 )
 
@@ -648,6 +723,22 @@ santa_unit_test(
         ":CodeSigningIdentifierUtils",
         ":SNTKillCommand",
     ],
+)
+
+objc_library(
+    name = "SNTSandboxExecRequest",
+    srcs = ["SNTSandboxExecRequest.mm"],
+    hdrs = ["SNTSandboxExecRequest.h"],
+    deps = [
+        ":CoderMacros",
+        ":SNTRuleIdentifiers",
+    ],
+)
+
+santa_unit_test(
+    name = "SNTSandboxExecRequestTest",
+    srcs = ["SNTSandboxExecRequestTest.mm"],
+    deps = [":SNTSandboxExecRequest"],
 )
 
 objc_library(
@@ -783,6 +874,27 @@ santa_unit_test(
 )
 
 objc_library(
+    name = "SNTStoredUSBMountEvent",
+    srcs = ["SNTStoredUSBMountEvent.mm"],
+    hdrs = ["SNTStoredUSBMountEvent.h"],
+    module_name = "santa_common_SNTStoredUSBMountEvent",
+    deps = [
+        ":CoderMacros",
+        ":SNTStoredEvent",
+    ],
+)
+
+santa_unit_test(
+    name = "SNTStoredUSBMountEventTest",
+    srcs = ["SNTStoredUSBMountEventTest.mm"],
+    deps = [
+        ":CoderMacros",
+        ":SNTStoredEvent",
+        ":SNTStoredUSBMountEvent",
+    ],
+)
+
+objc_library(
     name = "SNTConfigState",
     srcs = ["SNTConfigState.mm"],
     hdrs = ["SNTConfigState.h"],
@@ -871,6 +983,10 @@ objc_library(
         ":SNTStoredEvent",
         ":SNTStoredExecutionEvent",
         ":SNTXPCUnprivilegedControlInterface",
+        "//Source/common/ne:SNTNetworkExtensionSettings",
+        "@santanetd//src/santanetd:SNDFlowInfo",
+        "@santanetd//src/santanetd:SNDProcessFlows",
+        "@santanetd//src/santanetd:SNDProcessInfo",
     ],
 )
 
@@ -1010,7 +1126,9 @@ test_suite(
         ":MOLCertificateTest",
         ":MOLCodesignCheckerTest",
         ":MOLXPCConnectionTest",
+        ":NKeyTokenValidatorTest",
         ":NSDataZlibTest",
+        ":PowerMonitorTest",
         ":PrefixTreeTest",
         ":RingBufferTest",
         ":SNTBlockMessageTest",
@@ -1025,10 +1143,12 @@ test_suite(
         ":SNTModeTransitionTest",
         ":SNTProcessChainTest",
         ":SNTRuleTest",
+        ":SNTSandboxExecRequestTest",
         ":SNTStoredEventTest",
         ":SNTStoredExecutionEventTest",
         ":SNTStoredNetworkMountEventTest",
         ":SNTStoredTemporaryMonitorModeAuditEventTest",
+        ":SNTStoredUSBMountEventTest",
         ":SNTTimerTest",
         ":SNTXxhashTest",
         ":SantaCacheTest",
@@ -1037,8 +1157,11 @@ test_suite(
         ":ScopedFileTest",
         ":ScopedIOObjectRefTest",
         ":TelemetryEventMapTest",
+        "//Source/common/cel:ArenaGrowthTest",
         "//Source/common/cel:CELTest",
         "//Source/common/faa:unit_tests",
+        "//Source/common/ne:unit_tests",
+        "//Source/common/verifyinghasher:unit_tests",
     ],
     visibility = ["//:santa_package_group"],
 )
@@ -1126,9 +1249,15 @@ objc_library(
     name = "MOLXPCConnection",
     srcs = ["MOLXPCConnection.mm"],
     hdrs = ["MOLXPCConnection.h"],
+    defines = select({
+        "//:adhoc_build": ["SANTAADHOC"],
+        "//conditions:default": [],
+    }),
     module_name = "santa_common_MOLXPCConnection",
     sdk_frameworks = ["Security"],
-    deps = [":MOLCodesignChecker"],
+    deps = [
+        ":ScopedCFTypeRef",
+    ],
 )
 
 santa_unit_test(

@@ -25,18 +25,20 @@
 #import "Source/common/SNTStrengthify.h"
 #import "Source/common/SNTXPCControlInterface.h"
 #include "Source/common/TelemetryEventMap.h"
+#include "Source/common/es/EndpointSecurityAPI.h"
+#include "Source/common/es/EnrichedTypes.h"
+#include "Source/common/es/Message.h"
 #include "Source/common/faa/WatchItems.h"
+#include "Source/common/processtree/annotations/originator.h"
+#include "Source/common/processtree/process_tree.h"
 #import "Source/santad/DataLayer/SNTEventTable.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #include "Source/santad/EntitlementsFilter.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EndpointSecurityAPI.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EnrichedTypes.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/ProcessTree/annotations/originator.h"
-#include "Source/santad/ProcessTree/process_tree.h"
 #import "Source/santad/SNTDatabaseController.h"
-#include "Source/santad/SNTDecisionCache.h"
-#include "Source/santad/SNTPolicyProcessor.h"
+#import "Source/santad/SNTDecisionCache.h"
+#import "Source/santad/SNTNetworkExtensionQueue.h"
+#import "Source/santad/SNTPolicyProcessor.h"
+#include "Source/santad/SleighLauncher.h"
 #include "Source/santad/TTYWriter.h"
 
 using santa::AuthResultCache;
@@ -44,17 +46,18 @@ using santa::Enricher;
 using santa::Logger;
 using santa::Metrics;
 using santa::PrefixTree;
+using santa::SleighLauncher;
 using santa::TTYWriter;
 using santa::WatchItems;
 
 namespace santa {
 
-std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator *configurator,
-                                               SNTMetricSet *metric_set,
+std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator* configurator,
+                                               SNTMetricSet* metric_set,
                                                santa::ProcessControlBlock processControlBlock) {
   // TODO(mlw): The XPC interfaces should be injectable. Could either make a new
   // protocol defining appropriate methods or accept values as params.
-  MOLXPCConnection *control_connection =
+  MOLXPCConnection* control_connection =
       [[MOLXPCConnection alloc] initServerWithName:[SNTXPCControlInterface serviceID]];
   if (!control_connection) {
     LOGE(@"Failed to initialize control connection.");
@@ -64,33 +67,33 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator *configurator,
   control_connection.privilegedInterface = [SNTXPCControlInterface controlInterface];
   control_connection.unprivilegedInterface = [SNTXPCUnprivilegedControlInterface controlInterface];
 
-  SNTRuleTable *rule_table = [SNTDatabaseController ruleTable];
+  SNTRuleTable* rule_table = [SNTDatabaseController ruleTable];
   if (!rule_table) {
     LOGE(@"Failed to initialize rule table.");
     exit(EXIT_FAILURE);
   }
 
-  SNTEventTable *event_table = [SNTDatabaseController eventTable];
+  SNTEventTable* event_table = [SNTDatabaseController eventTable];
   if (!event_table) {
     LOGE(@"Failed to initialize event table.");
     exit(EXIT_FAILURE);
   }
 
-  SNTCompilerController *compiler_controller = [[SNTCompilerController alloc] init];
+  SNTCompilerController* compiler_controller = [[SNTCompilerController alloc] init];
   if (!compiler_controller) {
     LOGE(@"Failed to initialize compiler controller.");
     exit(EXIT_FAILURE);
   }
 
-  auto ringbuf = std::make_unique<RingBuffer<NSMutableDictionary *>>(10);
-  SNTNotificationQueue *notifier_queue =
+  auto ringbuf = std::make_unique<RingBuffer<NSMutableDictionary*>>(10);
+  SNTNotificationQueue* notifier_queue =
       [[SNTNotificationQueue alloc] initWithRingBuffer:std::move(ringbuf)];
   if (!notifier_queue) {
     LOGE(@"Failed to initialize notification queue.");
     exit(EXIT_FAILURE);
   }
 
-  SNTSyncdQueue *syncd_queue = [[SNTSyncdQueue alloc] initWithCacheSize:1024];
+  SNTSyncdQueue* syncd_queue = [[SNTSyncdQueue alloc] initWithCacheSize:1024];
   if (!syncd_queue) {
     LOGE(@"Failed to initialize syncd queue.");
     exit(EXIT_FAILURE);
@@ -104,17 +107,37 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator *configurator,
 
   std::shared_ptr<santa::EntitlementsFilter> entitlements_filter = EntitlementsFilter::Create(
       configurator.entitlementsTeamIDFilter, configurator.entitlementsPrefixFilter);
+  [[SNTDecisionCache sharedCache] setEntitlementsFilter:entitlements_filter];
 
-  SNTPolicyProcessor *policy_processor =
+  // Create ProcessTree early so it can be passed to policy processor and exec controller
+  std::shared_ptr<santa::santad::process_tree::ProcessTree> process_tree;
+  std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>> annotators;
+
+  for (NSString* annotation in [configurator enabledProcessAnnotations]) {
+    if ([[annotation lowercaseString] isEqualToString:@"originator"]) {
+      annotators.emplace_back(std::make_unique<santa::santad::process_tree::OriginatorAnnotator>());
+    } else {
+      LOGW(@"Unrecognized process annotation %@", annotation);
+    }
+  }
+
+  auto tree_status = santa::santad::process_tree::CreateTree(std::move(annotators));
+  if (!tree_status.ok()) {
+    LOGE(@"Failed to create process tree: %@", @(tree_status.status().ToString().c_str()));
+    exit(EXIT_FAILURE);
+  }
+  process_tree = *tree_status;
+
+  SNTPolicyProcessor* policy_processor =
       [[SNTPolicyProcessor alloc] initWithRuleTable:rule_table
                                  entitlementsFilter:entitlements_filter];
 
   std::shared_ptr<::PrefixTree<Unit>> prefix_tree = std::make_shared<::PrefixTree<Unit>>();
 
   // TODO(bur): Add KVO handling for fileChangesPrefixFilters.
-  NSArray<NSString *> *prefix_filters =
+  NSArray<NSString*>* prefix_filters =
       [@[ @"/.", @"/dev/" ] arrayByAddingObjectsFromArray:[configurator fileChangesPrefixFilters]];
-  for (NSString *filter in prefix_filters) {
+  for (NSString* filter in prefix_filters) {
     prefix_tree->InsertPrefix([filter fileSystemRepresentation], Unit {});
   }
 
@@ -130,8 +153,8 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator *configurator,
   uint32_t telemetry_export_frequency_secs = [configurator telemetryExportIntervalSec];
 
   std::shared_ptr<::Logger> logger = Logger::Create(
-      esapi, syncd_queue,
-      ^SNTExportConfiguration *() {
+      esapi, SleighLauncher::Create(std::string(SleighLauncher::kDefaultSleighPath)),
+      ^SNTExportConfiguration*() {
         return [configurator exportConfig];
       },
       TelemetryConfigToBitmask([configurator telemetry]), [configurator eventLogType],
@@ -145,33 +168,24 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator *configurator,
     exit(EXIT_FAILURE);
   }
 
-  // Create process tree and enricher early so they can be used by Logger
-  std::shared_ptr<santa::santad::process_tree::ProcessTree> process_tree;
-  std::vector<std::unique_ptr<santa::santad::process_tree::Annotator>> annotators;
-
-  for (NSString *annotation in [configurator enabledProcessAnnotations]) {
-    if ([[annotation lowercaseString] isEqualToString:@"originator"]) {
-      annotators.emplace_back(std::make_unique<santa::santad::process_tree::OriginatorAnnotator>());
-    } else {
-      LOGW(@"Unrecognized process annotation %@", annotation);
-    }
-  }
-
-  auto tree_status = santa::santad::process_tree::CreateTree(std::move(annotators));
-  if (!tree_status.ok()) {
-    LOGE(@"Failed to create process tree: %@", @(tree_status.status().ToString().c_str()));
+  SNTNetworkExtensionQueue* netext_queue =
+      [[SNTNetworkExtensionQueue alloc] initWithNotifierQueue:notifier_queue
+                                                   syncdQueue:syncd_queue
+                                                       logger:logger];
+  if (!netext_queue) {
+    LOGE(@"Failed to initialize network extension queue.");
     exit(EXIT_FAILURE);
   }
-  process_tree = *tree_status;
 
   std::shared_ptr<::Enricher> enricher = std::make_shared<::Enricher>(process_tree);
-
   LogExecutionBlock logBlock = ^(santa::Message esMsg) {
     std::unique_ptr<santa::EnrichedMessage> enrichedMsg = enricher->Enrich(std::move(esMsg));
     logger->Log(std::move(enrichedMsg));
   };
 
-  SNTExecutionController *exec_controller =
+  auto sandbox_expectations = std::make_shared<santa::SandboxExpectations>();
+
+  SNTExecutionController* exec_controller =
       [[SNTExecutionController alloc] initWithRuleTable:rule_table
                                              eventTable:event_table
                                           notifierQueue:notifier_queue
@@ -179,7 +193,9 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator *configurator,
                                                  logger:logBlock
                                               ttyWriter:tty_writer
                                         policyProcessor:policy_processor
-                                    processControlBlock:processControlBlock];
+                                    processControlBlock:processControlBlock
+                                            processTree:process_tree
+                                    sandboxExpectations:sandbox_expectations];
   if (!exec_controller) {
     LOGE(@"Failed to initialize exec controller.");
     exit(EXIT_FAILURE);
@@ -233,19 +249,22 @@ std::unique_ptr<SantadDeps> SantadDeps::Create(SNTConfigurator *configurator,
 
   return std::make_unique<SantadDeps>(
       esapi, logger, std::move(metrics), std::move(watch_items), std::move(auth_result_cache),
-      control_connection, compiler_controller, notifier_queue, syncd_queue, exec_controller,
-      prefix_tree, std::move(tty_writer), std::move(process_tree), std::move(entitlements_filter));
+      control_connection, compiler_controller, notifier_queue, syncd_queue, netext_queue,
+      exec_controller, prefix_tree, std::move(tty_writer), std::move(process_tree),
+      std::move(entitlements_filter), std::move(sandbox_expectations));
 }
 
 SantadDeps::SantadDeps(
     std::shared_ptr<EndpointSecurityAPI> esapi, std::shared_ptr<::Logger> logger,
     std::shared_ptr<::Metrics> metrics, std::shared_ptr<::WatchItems> watch_items,
-    std::shared_ptr<santa::AuthResultCache> auth_result_cache, MOLXPCConnection *control_connection,
-    SNTCompilerController *compiler_controller, SNTNotificationQueue *notifier_queue,
-    SNTSyncdQueue *syncd_queue, SNTExecutionController *exec_controller,
-    std::shared_ptr<::PrefixTree<Unit>> prefix_tree, std::shared_ptr<::TTYWriter> tty_writer,
+    std::shared_ptr<santa::AuthResultCache> auth_result_cache, MOLXPCConnection* control_connection,
+    SNTCompilerController* compiler_controller, SNTNotificationQueue* notifier_queue,
+    SNTSyncdQueue* syncd_queue, SNTNetworkExtensionQueue* netext_queue,
+    SNTExecutionController* exec_controller, std::shared_ptr<::PrefixTree<Unit>> prefix_tree,
+    std::shared_ptr<::TTYWriter> tty_writer,
     std::shared_ptr<santa::santad::process_tree::ProcessTree> process_tree,
-    std::shared_ptr<santa::EntitlementsFilter> entitlements_filter)
+    std::shared_ptr<santa::EntitlementsFilter> entitlements_filter,
+    std::shared_ptr<santa::SandboxExpectations> sandbox_expectations)
     : esapi_(std::move(esapi)),
       logger_(std::move(logger)),
       metrics_(std::move(metrics)),
@@ -256,11 +275,13 @@ SantadDeps::SantadDeps(
       compiler_controller_(compiler_controller),
       notifier_queue_(notifier_queue),
       syncd_queue_(syncd_queue),
+      netext_queue_(netext_queue),
       exec_controller_(exec_controller),
       prefix_tree_(prefix_tree),
       tty_writer_(std::move(tty_writer)),
       process_tree_(std::move(process_tree)),
-      entitlements_filter_(std::move(entitlements_filter)) {}
+      entitlements_filter_(std::move(entitlements_filter)),
+      sandbox_expectations_(std::move(sandbox_expectations)) {}
 
 std::shared_ptr<::AuthResultCache> SantadDeps::AuthResultCache() {
   return auth_result_cache_;
@@ -285,23 +306,27 @@ std::shared_ptr<::WatchItems> SantadDeps::WatchItems() {
   return watch_items_;
 }
 
-MOLXPCConnection *SantadDeps::ControlConnection() {
+MOLXPCConnection* SantadDeps::ControlConnection() {
   return control_connection_;
 }
 
-SNTCompilerController *SantadDeps::CompilerController() {
+SNTCompilerController* SantadDeps::CompilerController() {
   return compiler_controller_;
 }
 
-SNTNotificationQueue *SantadDeps::NotifierQueue() {
+SNTNotificationQueue* SantadDeps::NotifierQueue() {
   return notifier_queue_;
 }
 
-SNTSyncdQueue *SantadDeps::SyncdQueue() {
+SNTSyncdQueue* SantadDeps::SyncdQueue() {
   return syncd_queue_;
 }
 
-SNTExecutionController *SantadDeps::ExecController() {
+SNTNetworkExtensionQueue* SantadDeps::NetworkExtensionQueue() {
+  return netext_queue_;
+}
+
+SNTExecutionController* SantadDeps::ExecController() {
   return exec_controller_;
 }
 
@@ -319,6 +344,10 @@ std::shared_ptr<santa::santad::process_tree::ProcessTree> SantadDeps::ProcessTre
 
 std::shared_ptr<santa::EntitlementsFilter> SantadDeps::EntitlementsFilter() {
   return entitlements_filter_;
+}
+
+std::shared_ptr<santa::SandboxExpectations> SantadDeps::SandboxExpectations() {
+  return sandbox_expectations_;
 }
 
 }  // namespace santa

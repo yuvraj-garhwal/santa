@@ -17,32 +17,45 @@
 #import <Foundation/Foundation.h>
 #import <XCTest/XCTest.h>
 
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTConfigBundle.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 #import "Source/santasyncservice/SNTSyncState.h"
 
 @interface SNTConfigBundle (ConfigBundleCreator)
-@property NSNumber *clientMode;
-@property NSNumber *syncType;
-@property NSString *allowlistRegex;
-@property NSString *blocklistRegex;
-@property NSNumber *blockUSBMount;
-@property NSArray *remountUSBMode;
-@property NSNumber *blockNetworkMount;
-@property NSString *bannedNetworkMountBlockMessage;
-@property NSArray<NSString *> *allowedNetworkMountHosts;
-@property NSNumber *enableBundles;
-@property NSNumber *enableTransitiveRules;
-@property NSNumber *enableAllEventUpload;
-@property NSNumber *disableUnknownEventUpload;
-@property NSString *overrideFileAccessAction;
-@property SNTExportConfiguration *exportConfiguration;
-@property NSDate *fullSyncLastSuccess;
-@property NSDate *ruleSyncLastSuccess;
-@property SNTModeTransition *modeTransition;
-@property NSString *eventDetailURL;
-@property NSString *eventDetailText;
+@property NSNumber* clientMode;
+@property NSNumber* syncType;
+@property NSString* allowlistRegex;
+@property NSString* blocklistRegex;
+@property NSString* removableMediaAction;
+@property NSArray<NSString*>* removableMediaRemountFlags;
+@property NSString* encryptedRemovableMediaAction;
+@property NSArray<NSString*>* encryptedRemovableMediaRemountFlags;
+@property NSNumber* blockNetworkMount;
+@property NSString* bannedNetworkMountBlockMessage;
+@property NSArray<NSString*>* allowedNetworkMountHosts;
+@property NSNumber* enableBundles;
+@property NSNumber* enableTransitiveRules;
+@property NSNumber* enableAllEventUpload;
+@property NSNumber* disableUnknownEventUpload;
+@property NSString* overrideFileAccessAction;
+@property SNTExportConfiguration* exportConfiguration;
+@property NSDate* fullSyncLastSuccess;
+@property NSDate* ruleSyncLastSuccess;
+@property SNTModeTransition* modeTransition;
+@property NSString* eventDetailURL;
+@property NSString* eventDetailText;
+@property NSString* fileAccessEventDetailURL;
+@property NSString* fileAccessEventDetailText;
+@property SNTSyncNetworkExtensionSettings* networkExtensionSettings;
+@property NSArray<NSString*>* pushTokenChain;
+@property NSArray<NSString*>* telemetryFilterExpressions;
+@property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSNumber* fullSyncInterval;
+@property NSNumber* pushNotificationsFullSyncInterval;
+@property NSNumber* clearSyncStateBeforeApply;
 @end
 
 @interface SNTSyncConfigBundleTest : XCTestCase
@@ -50,9 +63,44 @@
 
 @implementation SNTSyncConfigBundleTest
 
+- (void)testPreflightConfigBundle {
+  SNTSyncState* syncState = [[SNTSyncState alloc] init];
+  syncState.pushIssuerJWT = @"issuerToken";
+  syncState.pushJWT = @"userToken";
+
+  SNTConfigBundle* bundle = PreflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.pushTokenChain, (@[ @"issuerToken", @"userToken" ]));
+
+  XCTAssertNil(bundle.clientMode);
+  XCTAssertNil(bundle.syncType);
+  XCTAssertNil(bundle.allowlistRegex);
+  XCTAssertNil(bundle.blocklistRegex);
+  XCTAssertNil(bundle.removableMediaAction);
+  XCTAssertNil(bundle.removableMediaRemountFlags);
+  XCTAssertNil(bundle.encryptedRemovableMediaAction);
+  XCTAssertNil(bundle.encryptedRemovableMediaRemountFlags);
+  XCTAssertNil(bundle.blockNetworkMount);
+  XCTAssertNil(bundle.bannedNetworkMountBlockMessage);
+  XCTAssertNil(bundle.allowedNetworkMountHosts);
+  XCTAssertNil(bundle.enableBundles);
+  XCTAssertNil(bundle.enableTransitiveRules);
+  XCTAssertNil(bundle.enableAllEventUpload);
+  XCTAssertNil(bundle.disableUnknownEventUpload);
+  XCTAssertNil(bundle.overrideFileAccessAction);
+  XCTAssertNil(bundle.exportConfiguration);
+  XCTAssertNil(bundle.fullSyncLastSuccess);
+  XCTAssertNil(bundle.ruleSyncLastSuccess);
+  XCTAssertNil(bundle.modeTransition);
+  XCTAssertNil(bundle.eventDetailURL);
+  XCTAssertNil(bundle.eventDetailText);
+  XCTAssertNil(bundle.networkExtensionSettings);
+  XCTAssertNil(bundle.telemetryFilterExpressions);
+  XCTAssertNil(bundle.celFallbackRules);
+}
+
 - (void)testPostflightConfigBundle {
-  SNTConfigBundle *bundle;
-  SNTSyncState *syncState = [[SNTSyncState alloc] init];
+  SNTConfigBundle* bundle;
+  SNTSyncState* syncState = [[SNTSyncState alloc] init];
 
   syncState.clientMode = SNTClientModeUnknown;
   bundle = PostflightConfigBundle(syncState);
@@ -87,6 +135,20 @@
   bundle = PostflightConfigBundle(syncState);
   XCTAssertEqualObjects(bundle.eventDetailText, syncState.eventDetailText);
 
+  syncState.fileAccessEventDetailURL = @"my://faa-url";
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.fileAccessEventDetailURL, syncState.fileAccessEventDetailURL);
+
+  syncState.fileAccessEventDetailText = @"View FAA Details";
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.fileAccessEventDetailText, syncState.fileAccessEventDetailText);
+
+  syncState.encryptedRemovableMediaAction = @"Remount";
+  syncState.encryptedRemovableMediaRemountFlags = @[ @"rdonly" ];
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.encryptedRemovableMediaAction, @"Remount");
+  XCTAssertEqualObjects(bundle.encryptedRemovableMediaRemountFlags, (@[ @"rdonly" ]));
+
   syncState.blockNetworkMount = @(YES);
   syncState.bannedNetworkMountBlockMessage = @"banban";
   syncState.allowedNetworkMountHosts = @[ @"0.0.0.0", @"localhost" ];
@@ -95,11 +157,35 @@
   XCTAssertEqualObjects(bundle.bannedNetworkMountBlockMessage,
                         syncState.bannedNetworkMountBlockMessage);
   XCTAssertEqualObjects(bundle.allowedNetworkMountHosts, syncState.allowedNetworkMountHosts);
+
+  syncState.networkExtensionSettings = [[SNTSyncNetworkExtensionSettings alloc] initWithEnable:YES];
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertNotNil(bundle.networkExtensionSettings);
+  XCTAssertTrue(bundle.networkExtensionSettings.enable);
+
+  syncState.telemetryFilterExpressions = @[ @"expr1", @"expr2" ];
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.telemetryFilterExpressions, syncState.telemetryFilterExpressions);
+
+  syncState.fullSyncInterval = @(1200);
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.fullSyncInterval, @(1200));
+
+  syncState.pushNotificationsFullSyncInterval = @(7200);
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertEqualObjects(bundle.pushNotificationsFullSyncInterval, @(7200));
+
+  // When the server doesn't set the intervals, they should be nil
+  syncState.fullSyncInterval = nil;
+  syncState.pushNotificationsFullSyncInterval = nil;
+  bundle = PostflightConfigBundle(syncState);
+  XCTAssertNil(bundle.fullSyncInterval);
+  XCTAssertNil(bundle.pushNotificationsFullSyncInterval);
 }
 
 - (void)testRuleSyncConfigBundle {
-  NSDate *curTime = [NSDate now];
-  SNTConfigBundle *bundle = RuleSyncConfigBundle();
+  NSDate* curTime = [NSDate now];
+  SNTConfigBundle* bundle = RuleSyncConfigBundle();
   XCTAssertGreaterThanOrEqual([bundle.ruleSyncLastSuccess timeIntervalSince1970],
                               [curTime timeIntervalSince1970]);
 
@@ -107,8 +193,10 @@
   XCTAssertNil(bundle.syncType);
   XCTAssertNil(bundle.allowlistRegex);
   XCTAssertNil(bundle.blocklistRegex);
-  XCTAssertNil(bundle.blockUSBMount);
-  XCTAssertNil(bundle.remountUSBMode);
+  XCTAssertNil(bundle.removableMediaAction);
+  XCTAssertNil(bundle.removableMediaRemountFlags);
+  XCTAssertNil(bundle.encryptedRemovableMediaAction);
+  XCTAssertNil(bundle.encryptedRemovableMediaRemountFlags);
   XCTAssertNil(bundle.blockNetworkMount);
   XCTAssertNil(bundle.bannedNetworkMountBlockMessage);
   XCTAssertNil(bundle.allowedNetworkMountHosts);
@@ -122,10 +210,16 @@
   XCTAssertNil(bundle.modeTransition);
   XCTAssertNil(bundle.eventDetailURL);
   XCTAssertNil(bundle.eventDetailText);
+  XCTAssertNil(bundle.fileAccessEventDetailURL);
+  XCTAssertNil(bundle.fileAccessEventDetailText);
+  XCTAssertNil(bundle.networkExtensionSettings);
+  XCTAssertNil(bundle.pushTokenChain);
+  XCTAssertNil(bundle.telemetryFilterExpressions);
+  XCTAssertNil(bundle.celFallbackRules);
 }
 
 - (void)testSyncTypeConfigBundle {
-  SNTConfigBundle *bundle;
+  SNTConfigBundle* bundle;
 
   bundle = SyncTypeConfigBundle(SNTSyncTypeNormal);
   XCTAssertEqualObjects(bundle.syncType, @(SNTSyncTypeNormal));
@@ -139,8 +233,10 @@
   XCTAssertNil(bundle.clientMode);
   XCTAssertNil(bundle.allowlistRegex);
   XCTAssertNil(bundle.blocklistRegex);
-  XCTAssertNil(bundle.blockUSBMount);
-  XCTAssertNil(bundle.remountUSBMode);
+  XCTAssertNil(bundle.removableMediaAction);
+  XCTAssertNil(bundle.removableMediaRemountFlags);
+  XCTAssertNil(bundle.encryptedRemovableMediaAction);
+  XCTAssertNil(bundle.encryptedRemovableMediaRemountFlags);
   XCTAssertNil(bundle.blockNetworkMount);
   XCTAssertNil(bundle.bannedNetworkMountBlockMessage);
   XCTAssertNil(bundle.allowedNetworkMountHosts);
@@ -155,6 +251,97 @@
   XCTAssertNil(bundle.modeTransition);
   XCTAssertNil(bundle.eventDetailURL);
   XCTAssertNil(bundle.eventDetailText);
+  XCTAssertNil(bundle.fileAccessEventDetailURL);
+  XCTAssertNil(bundle.fileAccessEventDetailText);
+  XCTAssertNil(bundle.networkExtensionSettings);
+  XCTAssertNil(bundle.pushTokenChain);
+  XCTAssertNil(bundle.telemetryFilterExpressions);
+  XCTAssertNil(bundle.celFallbackRules);
+}
+
+- (void)testPostflightConfigBundleSetsClearSyncStateBeforeApplyByInflightSyncType {
+  struct {
+    SNTSyncType inflight;
+    BOOL expectFlagFires;
+  } cases[] = {
+      {SNTSyncTypeNormal, NO},
+      {SNTSyncTypeClean, YES},
+      {SNTSyncTypeCleanAll, YES},
+  };
+
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    SNTSyncState* state = [[SNTSyncState alloc] init];
+    state.syncType = cases[i].inflight;
+    SNTConfigBundle* bundle = PostflightConfigBundle(state);
+
+    __block BOOL fired = NO;
+    __block BOOL value = NO;
+    [bundle clearSyncStateBeforeApply:^(BOOL v) {
+      fired = YES;
+      value = v;
+    }];
+
+    if (cases[i].expectFlagFires) {
+      XCTAssertTrue(fired,
+                    @"PostflightConfigBundle must set clearSyncStateBeforeApply for syncType=%lu",
+                    (unsigned long)cases[i].inflight);
+      XCTAssertEqual(value, YES);
+    } else {
+      XCTAssertFalse(
+          fired, @"PostflightConfigBundle must NOT set clearSyncStateBeforeApply for Normal sync");
+    }
+  }
+}
+
+- (void)testPostflightConfigBundleForwardsPushTokenChainWhenBothJWTsPresent {
+  SNTSyncState* state = [[SNTSyncState alloc] init];
+  state.pushIssuerJWT = @"issuerToken";
+  state.pushJWT = @"userToken";
+
+  SNTConfigBundle* bundle = PostflightConfigBundle(state);
+  XCTAssertEqualObjects(bundle.pushTokenChain, (@[ @"issuerToken", @"userToken" ]));
+}
+
+- (void)testPostflightConfigBundleOmitsPushTokenChainWhenEitherJWTMissing {
+  // Both missing
+  {
+    SNTSyncState* state = [[SNTSyncState alloc] init];
+    SNTConfigBundle* bundle = PostflightConfigBundle(state);
+    XCTAssertNil(bundle.pushTokenChain);
+  }
+  // Only issuer present
+  {
+    SNTSyncState* state = [[SNTSyncState alloc] init];
+    state.pushIssuerJWT = @"issuerToken";
+    SNTConfigBundle* bundle = PostflightConfigBundle(state);
+    XCTAssertNil(bundle.pushTokenChain);
+  }
+  // Only user present
+  {
+    SNTSyncState* state = [[SNTSyncState alloc] init];
+    state.pushJWT = @"userToken";
+    SNTConfigBundle* bundle = PostflightConfigBundle(state);
+    XCTAssertNil(bundle.pushTokenChain);
+  }
+}
+
+- (void)testNonPostflightFactoriesNeverSetClearSyncStateBeforeApply {
+  SNTSyncState* state = [[SNTSyncState alloc] init];
+
+  SNTConfigBundle* bundles[] = {
+      PreflightConfigBundle(state),
+      RuleSyncConfigBundle(),
+      SyncTypeConfigBundle(SNTSyncTypeClean),
+  };
+  NSString* names[] = {@"PreflightConfigBundle", @"RuleSyncConfigBundle", @"SyncTypeConfigBundle"};
+
+  for (size_t i = 0; i < sizeof(bundles) / sizeof(bundles[0]); ++i) {
+    __block BOOL fired = NO;
+    [bundles[i] clearSyncStateBeforeApply:^(BOOL v) {
+      fired = YES;
+    }];
+    XCTAssertFalse(fired, @"%@ must not set clearSyncStateBeforeApply", names[i]);
+  }
 }
 
 @end

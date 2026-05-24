@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,17 +17,17 @@
 
 #include <EndpointSecurity/EndpointSecurity.h>
 
-#include "Source/santad/EventProviders/EndpointSecurity/EndpointSecurityAPI.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/Metrics.h"
-#include "Source/santad/ProcessTree/SNTEndpointSecurityAdapter.h"
-#include "Source/santad/ProcessTree/process_tree.h"
-#include "Source/santad/ProcessTree/process_tree_macos.h"
+#include "Source/common/es/ESMetricsObserver.h"
+#include "Source/common/es/EndpointSecurityAPI.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/processtree/SNTEndpointSecurityAdapter.h"
+#include "Source/common/processtree/process_tree.h"
+#include "Source/common/processtree/process_tree_macos.h"
 
 using santa::EndpointSecurityAPI;
+using santa::ESMetricsObserver;
 using santa::EventDisposition;
 using santa::Message;
-using santa::Metrics;
 using santa::Processor;
 
 @implementation SNTEndpointSecurityTreeAwareClient {
@@ -35,7 +35,7 @@ using santa::Processor;
 }
 
 - (instancetype)initWithESAPI:(std::shared_ptr<EndpointSecurityAPI>)esApi
-                      metrics:(std::shared_ptr<Metrics>)metrics
+                      metrics:(std::shared_ptr<ESMetricsObserver>)metrics
                     processor:(Processor)processor
                   processTree:
                       (std::shared_ptr<santa::santad::process_tree::ProcessTree>)processTree {
@@ -55,7 +55,7 @@ using santa::Processor;
 // all clients includes the minimal required set of events for process tree (NOTIFY_FORK, some EXEC
 // variant, and NOTIFY_EXIT) but also filters out any events that were subscribed to solely for the
 // purpose of updating the tree from being processed downstream, where they would be unexpected.
-- (bool)subscribe:(const std::set<es_event_type_t> &)events {
+- (bool)subscribe:(const std::set<es_event_type_t>&)events {
   std::set<es_event_type_t> eventsWithLifecycle = events;
   if (events.find(ES_EVENT_TYPE_NOTIFY_FORK) == events.end()) {
     eventsWithLifecycle.insert(ES_EVENT_TYPE_NOTIFY_FORK);
@@ -78,7 +78,7 @@ using santa::Processor;
   return _addedEvents[eventType];
 }
 
-- (bool)handleContextMessage:(Message &)esMsg {
+- (bool)handleContextMessage:(Message&)esMsg {
   if (!_processTree) {
     return [self eventWasAdded:esMsg->event_type];
   }
@@ -95,7 +95,7 @@ using santa::Processor;
   }
 
   // Now enumerate the processes that processing this event might require access to...
-  std::vector<struct santa::santad::process_tree::Pid> pids;
+  santa::santad::process_tree::PidList pids;
   pids.emplace_back(santa::santad::process_tree::PidFromAuditToken(esMsg->process->audit_token));
   switch (esMsg->event_type) {
     case ES_EVENT_TYPE_AUTH_EXEC:

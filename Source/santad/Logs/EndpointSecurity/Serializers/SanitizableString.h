@@ -4,16 +4,16 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
-#ifndef SANTA__SANTAD__LOGS_ENDPOINTSECURITY_SERIALIZERS_SANITIZABLESTRING_H
-#define SANTA__SANTAD__LOGS_ENDPOINTSECURITY_SERIALIZERS_SANITIZABLESTRING_H
+#ifndef SANTA_SANTAD_LOGS_ENDPOINTSECURITY_SERIALIZERS_SANITIZABLESTRING_H
+#define SANTA_SANTAD_LOGS_ENDPOINTSECURITY_SERIALIZERS_SANITIZABLESTRING_H
 
 #include <EndpointSecurity/EndpointSecurity.h>
 #import <Foundation/Foundation.h>
@@ -29,15 +29,15 @@ namespace santa {
 // sanitized, this class only uses the given buffers.
 class SanitizableString {
  public:
-  SanitizableString(const es_file_t *file);
-  SanitizableString(const es_string_token_t &tok);
-  SanitizableString(const char *str, size_t len);
-  SanitizableString(NSString *str);
+  SanitizableString(const es_file_t* file);
+  SanitizableString(const es_string_token_t& tok);
+  SanitizableString(const char* str, size_t len);
+  SanitizableString(NSString* str);
 
-  SanitizableString(SanitizableString &&other) = delete;
-  SanitizableString(const SanitizableString &other) = delete;
-  SanitizableString &operator=(const SanitizableString &rhs) = delete;
-  SanitizableString &operator=(SanitizableString &&rhs) = delete;
+  SanitizableString(SanitizableString&& other) = delete;
+  SanitizableString(const SanitizableString& other) = delete;
+  SanitizableString& operator=(const SanitizableString& rhs) = delete;
+  SanitizableString& operator=(SanitizableString&& rhs) = delete;
 
   // Return the original, unsanitized string
   std::string_view String() const;
@@ -45,10 +45,10 @@ class SanitizableString {
   // Return the sanitized string
   std::string_view Sanitized() const;
 
-  static std::optional<std::string> SanitizeString(const char *str);
-  static std::optional<std::string> SanitizeString(const char *str, size_t length);
+  static std::optional<std::string> SanitizeString(const char* str);
+  static std::optional<std::string> SanitizeString(const char* str, size_t length);
 
-  friend std::ostream &operator<<(std::ostream &ss, const SanitizableString &sani_string);
+  friend std::ostream& operator<<(std::ostream& ss, const SanitizableString& sani_string);
 
  private:
   std::string_view data_;
@@ -58,4 +58,4 @@ class SanitizableString {
 
 }  // namespace santa
 
-#endif
+#endif  // SANTA_SANTAD_LOGS_ENDPOINTSECURITY_SERIALIZERS_SANITIZABLESTRING_H

@@ -15,31 +15,44 @@
 #import "Source/common/SNTConfigBundle.h"
 
 #import "Source/common/CoderMacros.h"
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTExportConfiguration.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 
 @interface SNTConfigBundle ()
-@property NSNumber *clientMode;
-@property NSNumber *syncType;
-@property NSString *allowlistRegex;
-@property NSString *blocklistRegex;
-@property NSNumber *blockUSBMount;
-@property NSArray *remountUSBMode;
-@property NSNumber *blockNetworkMount;
-@property NSString *bannedNetworkMountBlockMessage;
-@property NSArray<NSString *> *allowedNetworkMountHosts;
-@property NSNumber *enableBundles;
-@property NSNumber *enableTransitiveRules;
-@property NSNumber *enableAllEventUpload;
-@property NSNumber *disableUnknownEventUpload;
-@property NSString *overrideFileAccessAction;
-@property SNTExportConfiguration *exportConfiguration;
-@property NSDate *fullSyncLastSuccess;
-@property NSDate *ruleSyncLastSuccess;
-@property SNTModeTransition *modeTransition;
-@property NSString *eventDetailURL;
-@property NSString *eventDetailText;
-@property NSNumber *enableNotificationSilences;
+@property NSNumber* clientMode;
+@property NSNumber* syncType;
+@property NSString* allowlistRegex;
+@property NSString* blocklistRegex;
+@property NSString* removableMediaAction;
+@property NSArray<NSString*>* removableMediaRemountFlags;
+@property NSString* encryptedRemovableMediaAction;
+@property NSArray<NSString*>* encryptedRemovableMediaRemountFlags;
+@property NSNumber* blockNetworkMount;
+@property NSString* bannedNetworkMountBlockMessage;
+@property NSArray<NSString*>* allowedNetworkMountHosts;
+@property NSNumber* enableBundles;
+@property NSNumber* enableTransitiveRules;
+@property NSNumber* enableAllEventUpload;
+@property NSNumber* disableUnknownEventUpload;
+@property NSString* overrideFileAccessAction;
+@property SNTExportConfiguration* exportConfiguration;
+@property NSDate* fullSyncLastSuccess;
+@property NSDate* ruleSyncLastSuccess;
+@property SNTModeTransition* modeTransition;
+@property NSString* eventDetailURL;
+@property NSString* eventDetailText;
+@property NSString* fileAccessEventDetailURL;
+@property NSString* fileAccessEventDetailText;
+@property NSNumber* enableNotificationSilences;
+@property SNTSyncNetworkExtensionSettings* networkExtensionSettings;
+@property NSArray<NSString*>* pushTokenChain;
+@property NSArray<NSString*>* telemetryFilterExpressions;
+@property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSNumber* fullSyncInterval;
+@property NSNumber* pushNotificationsFullSyncInterval;
+@property NSNumber* clearSyncStateBeforeApply;
 @end
 
 @implementation SNTConfigBundle
@@ -48,13 +61,15 @@
   return YES;
 }
 
-- (void)encodeWithCoder:(NSCoder *)coder {
+- (void)encodeWithCoder:(NSCoder*)coder {
   ENCODE(coder, clientMode);
   ENCODE(coder, syncType);
   ENCODE(coder, allowlistRegex);
   ENCODE(coder, blocklistRegex);
-  ENCODE(coder, blockUSBMount);
-  ENCODE(coder, remountUSBMode);
+  ENCODE(coder, removableMediaAction);
+  ENCODE(coder, removableMediaRemountFlags);
+  ENCODE(coder, encryptedRemovableMediaAction);
+  ENCODE(coder, encryptedRemovableMediaRemountFlags);
   ENCODE(coder, blockNetworkMount);
   ENCODE(coder, bannedNetworkMountBlockMessage);
   ENCODE(coder, allowedNetworkMountHosts);
@@ -69,18 +84,29 @@
   ENCODE(coder, modeTransition);
   ENCODE(coder, eventDetailURL);
   ENCODE(coder, eventDetailText);
+  ENCODE(coder, fileAccessEventDetailURL);
+  ENCODE(coder, fileAccessEventDetailText);
   ENCODE(coder, enableNotificationSilences);
+  ENCODE(coder, networkExtensionSettings);
+  ENCODE(coder, pushTokenChain);
+  ENCODE(coder, telemetryFilterExpressions);
+  ENCODE(coder, celFallbackRules);
+  ENCODE(coder, fullSyncInterval);
+  ENCODE(coder, pushNotificationsFullSyncInterval);
+  ENCODE(coder, clearSyncStateBeforeApply);
 }
 
-- (instancetype)initWithCoder:(NSCoder *)decoder {
+- (instancetype)initWithCoder:(NSCoder*)decoder {
   self = [super init];
   if (self) {
     DECODE(decoder, clientMode, NSNumber);
     DECODE(decoder, syncType, NSNumber);
     DECODE(decoder, allowlistRegex, NSString);
     DECODE(decoder, blocklistRegex, NSString);
-    DECODE(decoder, blockUSBMount, NSNumber);
-    DECODE_ARRAY(decoder, remountUSBMode, NSString);
+    DECODE(decoder, removableMediaAction, NSString);
+    DECODE_ARRAY(decoder, removableMediaRemountFlags, NSString);
+    DECODE(decoder, encryptedRemovableMediaAction, NSString);
+    DECODE_ARRAY(decoder, encryptedRemovableMediaRemountFlags, NSString);
     DECODE(decoder, blockNetworkMount, NSNumber);
     DECODE(decoder, bannedNetworkMountBlockMessage, NSString);
     DECODE_ARRAY(decoder, allowedNetworkMountHosts, NSString);
@@ -95,7 +121,16 @@
     DECODE(decoder, modeTransition, SNTModeTransition);
     DECODE(decoder, eventDetailURL, NSString);
     DECODE(decoder, eventDetailText, NSString);
+    DECODE(decoder, fileAccessEventDetailURL, NSString);
+    DECODE(decoder, fileAccessEventDetailText, NSString);
     DECODE(decoder, enableNotificationSilences, NSNumber);
+    DECODE(decoder, networkExtensionSettings, SNTSyncNetworkExtensionSettings);
+    DECODE_ARRAY(decoder, pushTokenChain, NSString);
+    DECODE_ARRAY(decoder, telemetryFilterExpressions, NSString);
+    DECODE_ARRAY(decoder, celFallbackRules, SNTCELFallbackRule);
+    DECODE(decoder, fullSyncInterval, NSNumber);
+    DECODE(decoder, pushNotificationsFullSyncInterval, NSNumber);
+    DECODE(decoder, clearSyncStateBeforeApply, NSNumber);
   }
   return self;
 }
@@ -112,27 +147,39 @@
   }
 }
 
-- (void)allowlistRegex:(void (^)(NSString *))block {
+- (void)allowlistRegex:(void (^)(NSString*))block {
   if (self.allowlistRegex) {
     block(self.allowlistRegex);
   }
 }
 
-- (void)blocklistRegex:(void (^)(NSString *))block {
+- (void)blocklistRegex:(void (^)(NSString*))block {
   if (self.blocklistRegex) {
     block(self.blocklistRegex);
   }
 }
 
-- (void)blockUSBMount:(void (^)(BOOL))block {
-  if (self.blockUSBMount) {
-    block([self.blockUSBMount boolValue]);
+- (void)removableMediaAction:(void (^)(NSString*))block {
+  if (self.removableMediaAction) {
+    block(self.removableMediaAction);
   }
 }
 
-- (void)remountUSBMode:(void (^)(NSArray *))block {
-  if (self.remountUSBMode) {
-    block(self.remountUSBMode);
+- (void)encryptedRemovableMediaAction:(void (^)(NSString*))block {
+  if (self.encryptedRemovableMediaAction) {
+    block(self.encryptedRemovableMediaAction);
+  }
+}
+
+- (void)encryptedRemovableMediaRemountFlags:(void (^)(NSArray<NSString*>*))block {
+  if (self.encryptedRemovableMediaRemountFlags) {
+    block(self.encryptedRemovableMediaRemountFlags);
+  }
+}
+
+- (void)removableMediaRemountFlags:(void (^)(NSArray<NSString*>*))block {
+  if (self.removableMediaRemountFlags) {
+    block(self.removableMediaRemountFlags);
   }
 }
 
@@ -142,13 +189,13 @@
   }
 }
 
-- (void)bannedNetworkMountBlockMessage:(void (^)(NSString *))block {
+- (void)bannedNetworkMountBlockMessage:(void (^)(NSString*))block {
   if (self.bannedNetworkMountBlockMessage) {
     block(self.bannedNetworkMountBlockMessage);
   }
 }
 
-- (void)allowedNetworkMountHosts:(void (^)(NSArray<NSString *> *))block {
+- (void)allowedNetworkMountHosts:(void (^)(NSArray<NSString*>*))block {
   if (self.allowedNetworkMountHosts) {
     block(self.allowedNetworkMountHosts);
   }
@@ -178,50 +225,104 @@
   }
 }
 
-- (void)overrideFileAccessAction:(void (^)(NSString *))block {
+- (void)overrideFileAccessAction:(void (^)(NSString*))block {
   if (self.overrideFileAccessAction) {
     block(self.overrideFileAccessAction);
   }
 }
 
-- (void)exportConfiguration:(void (^)(SNTExportConfiguration *))block {
+- (void)exportConfiguration:(void (^)(SNTExportConfiguration*))block {
   if (self.exportConfiguration) {
     block(self.exportConfiguration);
   }
 }
 
-- (void)fullSyncLastSuccess:(void (^)(NSDate *))block {
+- (void)fullSyncLastSuccess:(void (^)(NSDate*))block {
   if (self.fullSyncLastSuccess) {
     block(self.fullSyncLastSuccess);
   }
 }
-- (void)ruleSyncLastSuccess:(void (^)(NSDate *))block {
+- (void)ruleSyncLastSuccess:(void (^)(NSDate*))block {
   if (self.ruleSyncLastSuccess) {
     block(self.ruleSyncLastSuccess);
   }
 }
 
-- (void)modeTransition:(void (^)(SNTModeTransition *))block {
+- (void)modeTransition:(void (^)(SNTModeTransition*))block {
   if (self.modeTransition) {
     block(self.modeTransition);
   }
 }
 
-- (void)eventDetailURL:(void (^)(NSString *))block {
+- (void)eventDetailURL:(void (^)(NSString*))block {
   if (self.eventDetailURL) {
     block(self.eventDetailURL);
   }
 }
 
-- (void)eventDetailText:(void (^)(NSString *))block {
+- (void)eventDetailText:(void (^)(NSString*))block {
   if (self.eventDetailText) {
     block(self.eventDetailText);
+  }
+}
+
+- (void)fileAccessEventDetailURL:(void (^)(NSString*))block {
+  if (self.fileAccessEventDetailURL) {
+    block(self.fileAccessEventDetailURL);
+  }
+}
+
+- (void)fileAccessEventDetailText:(void (^)(NSString*))block {
+  if (self.fileAccessEventDetailText) {
+    block(self.fileAccessEventDetailText);
   }
 }
 
 - (void)enableNotificationSilences:(void (^)(BOOL))block {
   if (self.enableNotificationSilences) {
     block([self.enableNotificationSilences boolValue]);
+  }
+}
+
+- (void)networkExtensionSettings:(void (^)(SNTSyncNetworkExtensionSettings*))block {
+  if (self.networkExtensionSettings) {
+    block(self.networkExtensionSettings);
+  }
+}
+
+- (void)pushTokenChain:(void (^)(NSArray<NSString*>*))block {
+  if (self.pushTokenChain) {
+    block(self.pushTokenChain);
+  }
+}
+
+- (void)telemetryFilterExpressions:(void (^)(NSArray<NSString*>*))block {
+  if (self.telemetryFilterExpressions) {
+    block(self.telemetryFilterExpressions);
+  }
+}
+
+- (void)celFallbackRules:(void (^)(NSArray<SNTCELFallbackRule*>*))block {
+  if (self.celFallbackRules) {
+    block(self.celFallbackRules);
+  }
+}
+
+- (void)fullSyncInterval:(void (^)(NSUInteger))block {
+  if (self.fullSyncInterval) {
+    block([self.fullSyncInterval unsignedIntegerValue]);
+  }
+}
+
+- (void)pushNotificationsFullSyncInterval:(void (^)(NSUInteger))block {
+  if (self.pushNotificationsFullSyncInterval) {
+    block([self.pushNotificationsFullSyncInterval unsignedIntegerValue]);
+  }
+}
+
+- (void)clearSyncStateBeforeApply:(void (^)(BOOL))block {
+  if (self.clearSyncStateBeforeApply) {
+    block([self.clearSyncStateBeforeApply boolValue]);
   }
 }
 

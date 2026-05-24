@@ -1,5 +1,5 @@
 /// Copyright 2016-2022 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -13,15 +13,15 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__SANTA_DRIVER__SANTACACHE_H
-#define SANTA__SANTA_DRIVER__SANTACACHE_H
+#ifndef SANTA_COMMON_SANTACACHE_H
+#define SANTA_COMMON_SANTACACHE_H
 
-#include <libkern/OSAtomic.h>
-#include <libkern/OSTypes.h>
+#include <os/lock.h>
 #include <os/log.h>
 #include <stdint.h>
 #include <sys/cdefs.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,12 +29,8 @@
 #include "Source/common/BranchPrediction.h"
 #include "absl/hash/hash.h"
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-
 /**
-  A somewhat simple, concurrent linked-list hash table intended for use in IOKit
-  kernel extensions.
+  A somewhat simple, concurrent linked-list hash table.
 
   The type used for keys must overload the == operator and a specialization of
   SantaCacheHasher must exist for it.
@@ -43,7 +39,8 @@
   is added that would go over the maximum size declared at creation.
 
   The number of buckets is calculated as `maximum_size` / `per_bucket`
-  rounded up to the next power of 2. Locking is done per-bucket.
+  rounded up to the next power of 2. Locking is done per-bucket using
+  os_unfair_lock for priority inheritance support.
 */
 template <typename KeyT, typename ValueT, class Hasher = absl::Hash<KeyT>>
 class SantaCache {
@@ -66,8 +63,10 @@ class SantaCache {
         (1 << (32 -
                __builtin_clz((((uint32_t)max_size_ / per_bucket) - 1) ?: 1)));
     if (unlikely(bucket_count_ > UINT32_MAX)) bucket_count_ = UINT32_MAX;
-    buckets_ = (struct bucket *)malloc(bucket_count_ * sizeof(struct bucket));
-    bzero(buckets_, bucket_count_ * sizeof(struct bucket));
+    buckets_ = (struct bucket*)calloc(bucket_count_, sizeof(struct bucket));
+    for (uint32_t i = 0; i < bucket_count_; ++i) {
+      buckets_[i].lock = OS_UNFAIR_LOCK_INIT;
+    }
   }
 
   /**
@@ -82,9 +81,9 @@ class SantaCache {
     Get an element from the cache. Returns zero_ if item doesn't exist.
   */
   ValueT get(KeyT key) const {
-    struct bucket *bucket = &buckets_[hash(key)];
+    struct bucket* bucket = &buckets_[hash(key)];
     lock(bucket);
-    struct entry *entry = (struct entry *)((uintptr_t)bucket->head - 1);
+    struct entry* entry = bucket->head;
     while (entry != nullptr) {
       if (entry->key == key) {
         ValueT val = entry->value;
@@ -108,7 +107,7 @@ class SantaCache {
 
     @return true if the value was set.
   */
-  bool set(const KeyT &key, const ValueT &value) {
+  bool set(const KeyT& key, const ValueT& value) {
     return set(key, value, nullptr, {}, false);
   }
 
@@ -126,7 +125,7 @@ class SantaCache {
 
     @return true if the value was set
   */
-  bool set(const KeyT &key, const ValueT &value, const ValueT &previous_value) {
+  bool set(const KeyT& key, const ValueT& value, const ValueT& previous_value) {
     return set(key, value, nullptr, previous_value, true);
   }
 
@@ -142,7 +141,7 @@ class SantaCache {
     @param update_block The block that will be called to give
         the caller the opportunity to update the value.
   */
-  bool update(const KeyT &key, std::function<void(ValueT &)> update_block) {
+  bool update(const KeyT& key, std::function<void(ValueT&)> update_block) {
     return set(key, zero_, update_block, {}, false);
   }
 
@@ -151,7 +150,7 @@ class SantaCache {
 
     @param foreach_block Called for all key and value pairs.
   */
-  void foreach(std::function<void(KeyT &, ValueT &)> foreach_block) {
+  void foreach(std::function<void(KeyT&, ValueT&)> foreach_block) {
     assert(foreach_block != nullptr);
 
     // Lock all buckets
@@ -163,7 +162,7 @@ class SantaCache {
 
     // Operate on all k/v pairs
     for (uint32_t i = 0; i < bucket_count_; ++i) {
-      struct entry *entry = (struct entry *)((uintptr_t)buckets_[i].head - 1);
+      struct entry* entry = buckets_[i].head;
       while (entry != nullptr) {
         foreach_block(entry->key, entry->value);
         entry = entry->next;
@@ -179,7 +178,7 @@ class SantaCache {
   /**
     An alias for `set(key, zero_)`
   */
-  inline void remove(const KeyT &key) { set(key, zero_); }
+  inline void remove(const KeyT& key) { set(key, zero_); }
 
   /**
     Check if a given key exists in the cache. If a contains_block
@@ -194,11 +193,11 @@ class SantaCache {
         is NOT provided, otherwise return the result of the call to
         the contains_block.
   */
-  bool contains(const KeyT &key,
-                std::function<bool(const ValueT &)> contains_block) const {
-    struct bucket *bucket = &buckets_[hash(key)];
+  bool contains(const KeyT& key,
+                std::function<bool(const ValueT&)> contains_block) const {
+    struct bucket* bucket = &buckets_[hash(key)];
     lock(bucket);
-    struct entry *entry = (struct entry *)((uintptr_t)bucket->head - 1);
+    struct entry* entry = bucket->head;
     while (entry != nullptr) {
       if (entry->key == key) {
         bool result = contains_block ? contains_block(entry->value) : true;
@@ -214,7 +213,58 @@ class SantaCache {
   /**
     An alias for `contains(key, nullptr)`
   */
-  bool contains(const KeyT &key) const { return contains(key, nullptr); }
+  bool contains(const KeyT& key) const { return contains(key, nullptr); }
+
+  /**
+    Remove entries matching a predicate. The predicate receives each key
+    and a mutable reference to the value. Return true to remove the entry.
+
+    Buckets are locked one at a time (unlike foreach which locks all),
+    so the predicate may safely call methods on other SantaCache instances.
+
+    @warning The predicate MUST NOT call methods on this same SantaCache
+        instance. The bucket lock is held during the predicate call, and
+        re-entering the same cache would attempt to re-lock the same
+        os_unfair_lock, which is undefined behavior.
+
+    @param predicate Called for each entry under its bucket lock.
+        Return true to remove the entry.
+
+    @return The number of entries removed.
+  */
+  uint64_t remove_if(std::function<bool(const KeyT&, ValueT&)> predicate) {
+    assert(predicate != nullptr);
+
+    uint64_t removed = 0;
+
+    for (uint32_t i = 0; i < bucket_count_; ++i) {
+      struct bucket* bucket = &buckets_[i];
+      lock(bucket);
+
+      struct entry* entry = bucket->head;
+      struct entry* prev = nullptr;
+      while (entry != nullptr) {
+        struct entry* next = entry->next;
+        if (predicate(entry->key, entry->value)) {
+          if (prev) {
+            prev->next = next;
+          } else {
+            bucket->head = next;
+          }
+          delete entry;
+          count_.fetch_sub(1, std::memory_order_relaxed);
+          ++removed;
+        } else {
+          prev = entry;
+        }
+        entry = next;
+      }
+
+      unlock(bucket);
+    }
+
+    return removed;
+  }
 
   /**
     Remove all entries and free bucket memory.
@@ -222,33 +272,33 @@ class SantaCache {
     @param clear_block If not NULL, will be called for all key
         and value pairs just prior to deletion.
   */
-  void clear(std::function<void(KeyT &, ValueT &)> clear_block) {
+  void clear(std::function<void(KeyT&, ValueT&)> clear_block) {
     for (uint32_t i = 0; i < bucket_count_; ++i) {
-      struct bucket *bucket = &buckets_[i];
-      // We grab the lock so nothing can use this bucket while we're erasing it
-      // and never release it. It'll be 'released' when the bzero call happens
-      // at the end of this function.
+      struct bucket* bucket = &buckets_[i];
+      // We grab the lock so nothing can use this bucket while we're erasing it.
       lock(bucket);
 
       // Free the bucket's entries, if there are any.
-      struct entry *entry = (struct entry *)((uintptr_t)bucket->head - 1);
+      struct entry* entry = bucket->head;
       while (entry != nullptr) {
         if (clear_block) {
           clear_block(entry->key, entry->value);
         }
-        struct entry *next_entry = entry->next;
+        struct entry* next_entry = entry->next;
         delete entry;
         entry = next_entry;
       }
+      bucket->head = nullptr;
     }
 
-    // Reset cache count, no atomicity needed as we hold all the bucket locks.
-    count_ = 0;
+    // Reset cache count. All bucket locks are held so no concurrent set()
+    // can observe a stale count and trigger a redundant clear.
+    count_.store(0, std::memory_order_relaxed);
 
-    // This resets all of the bucket counts and locks. Releasing the locks for
-    // each bucket isn't really atomic here but each bucket will be zero'd
-    // before the lock is released as the lock is the last thing in a bucket.
-    bzero(buckets_, bucket_count_ * sizeof(struct bucket));
+    // Release all bucket locks.
+    for (uint32_t i = 0; i < bucket_count_; ++i) {
+      unlock(&buckets_[i]);
+    }
   }
 
   /**
@@ -259,7 +309,9 @@ class SantaCache {
   /**
     Return number of entries currently in cache.
   */
-  inline uint64_t count() const { return count_; }
+  inline uint64_t count() const {
+    return count_.load(std::memory_order_relaxed);
+  }
 
   /**
     Fill in the per_bucket_counts array with the number of entries in each
@@ -270,8 +322,8 @@ class SantaCache {
     to start off with and upon return will contain either 0 if no buckets are
     remaining or the next bucket to begin with when called again.
   */
-  void bucket_counts(uint16_t *per_bucket_counts, uint16_t *array_size,
-                     uint64_t *start_bucket) {
+  void bucket_counts(uint16_t* per_bucket_counts, uint16_t* array_size,
+                     uint64_t* start_bucket) {
     if (per_bucket_counts == nullptr || array_size == nullptr ||
         start_bucket == nullptr)
       return;
@@ -287,9 +339,9 @@ class SantaCache {
 
     for (uint16_t i = 0; i < size; ++i) {
       uint16_t count = 0;
-      struct bucket *bucket = &buckets_[start++];
+      struct bucket* bucket = &buckets_[start++];
       lock(bucket);
-      struct entry *entry = (struct entry *)((uintptr_t)bucket->head - 1);
+      struct entry* entry = bucket->head;
       while (entry != nullptr) {
         if (entry->value != zero_) ++count;
         entry = entry->next;
@@ -308,13 +360,12 @@ class SantaCache {
 
     KeyT key;
     ValueT value = {};
-    struct entry *next = nullptr;
+    struct entry* next = nullptr;
   };
 
   struct bucket {
-    // The least significant bit of this pointer is always 0 (due to alignment),
-    // so we utilize that bit as the lock for the bucket.
-    struct entry *head;
+    struct entry* head = nullptr;
+    os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
   };
 
   /**
@@ -334,113 +385,111 @@ class SantaCache {
 
     @return true if the entry was set, false if it was not
   */
-  bool set(const KeyT &key, const ValueT &value,
-           std::function<void(ValueT &)> update_block,
-           const ValueT &previous_value, bool has_prev_value) {
+  bool set(const KeyT& key, const ValueT& value,
+           std::function<void(ValueT&)> update_block,
+           const ValueT& previous_value, bool has_prev_value) {
     // Only either value or update block can be set
     assert(!(value != zero_ && update_block != nullptr));
     bool update_only = (update_block != nullptr);
 
-    struct bucket *bucket = &buckets_[hash(key)];
-    lock(bucket);
-    struct entry *entry = (struct entry *)((uintptr_t)bucket->head - 1);
-    struct entry *previous_entry = nullptr;
-    while (entry != nullptr) {
-      if (entry->key == key) {
-        if (update_only) {
-          update_block(entry->value);
-        } else {
-          ValueT existing_value = entry->value;
+    struct bucket* bucket = &buckets_[hash(key)];
 
-          if (has_prev_value && previous_value != existing_value) {
-            unlock(bucket);
-            return false;
-          }
-
-          entry->value = value;
-        }
-
-        if (!update_only && value == zero_) {
-          if (previous_entry != nullptr) {
-            previous_entry->next = entry->next;
-          } else {
-            bucket->head = (struct entry *)((uintptr_t)entry->next + 1);
-          }
-          delete entry;
-          OSAtomicDecrement64((volatile int64_t *)&count_);
-        }
-
-        unlock(bucket);
-        return true;
-      }
-      previous_entry = entry;
-      entry = entry->next;
-    }
-
-    // If value is zero_, we're clearing but there's nothing to clear
-    // so we don't need to do anything else. Alternatively, if has_prev_value
-    // is true and is not zero_ we don't want to set a value.
-    if (!update_only &&
-        (value == zero_ || (has_prev_value && previous_value != zero_))) {
-      unlock(bucket);
-      return false;
-    }
-
-    // Check that adding this new item won't take the cache
-    // over its maximum size.
-    if (count_ + 1 > max_size_) {
-      unlock(bucket);
-      lock(&clear_bucket_);
-      // Check again in case clear has already run while waiting for lock
-      if (count_ + 1 > max_size_) {
-        clear();
-      }
+    while (true) {
       lock(bucket);
-      unlock(&clear_bucket_);
-    }
+      struct entry* entry = bucket->head;
+      struct entry* previous_entry = nullptr;
+      while (entry != nullptr) {
+        if (entry->key == key) {
+          if (update_only) {
+            update_block(entry->value);
+          } else {
+            ValueT existing_value = entry->value;
 
-    // Allocate a new entry, set the key and value, then put this new entry at
-    // the head of this bucket's linked list.
-    struct entry *new_entry = new struct entry(std::move(key));
-    if (update_block) {
-      update_block(new_entry->value);
-    } else {
-      new_entry->value = value;
-    }
-    new_entry->next = (struct entry *)((uintptr_t)bucket->head - 1);
-    bucket->head = (struct entry *)((uintptr_t)new_entry + 1);
-    OSAtomicIncrement64((volatile int64_t *)&count_);
+            if (has_prev_value && previous_value != existing_value) {
+              unlock(bucket);
+              return false;
+            }
 
-    unlock(bucket);
-    return true;
+            entry->value = value;
+          }
+
+          if (!update_only && value == zero_) {
+            if (previous_entry != nullptr) {
+              previous_entry->next = entry->next;
+            } else {
+              bucket->head = entry->next;
+            }
+            delete entry;
+            count_.fetch_sub(1, std::memory_order_relaxed);
+          }
+
+          unlock(bucket);
+          return true;
+        }
+        previous_entry = entry;
+        entry = entry->next;
+      }
+
+      // If value is zero_, we're clearing but there's nothing to clear
+      // so we don't need to do anything else. Alternatively, if has_prev_value
+      // is true and is not zero_ we don't want to set a value.
+      if (!update_only &&
+          (value == zero_ || (has_prev_value && previous_value != zero_))) {
+        unlock(bucket);
+        return false;
+      }
+
+      // Check that adding this new item won't take the cache
+      // over its maximum size.
+      if (count_.load(std::memory_order_relaxed) + 1 > max_size_) {
+        unlock(bucket);
+        lock(&clear_bucket_);
+        // Check again in case clear has already run while waiting for lock
+        if (count_.load(std::memory_order_relaxed) + 1 > max_size_) {
+          clear();
+        }
+        unlock(&clear_bucket_);
+        // Bucket was unlocked during the clear path. Another thread may have
+        // inserted the same key, so retry the lookup from scratch.
+        continue;
+      }
+
+      // Key not found and cache has capacity. Insert at head.
+      struct entry* new_entry = new struct entry(key);
+      if (update_block) {
+        update_block(new_entry->value);
+      } else {
+        new_entry->value = value;
+      }
+      new_entry->next = bucket->head;
+      bucket->head = new_entry;
+      count_.fetch_add(1, std::memory_order_relaxed);
+
+      unlock(bucket);
+      return true;
+    }
   }
 
   /**
-    Lock a bucket. Spins until the lock is acquired.
+    Lock a bucket using os_unfair_lock for kernel-mediated priority inheritance.
   */
-  inline void lock(struct bucket *bucket) const {
-    while (OSAtomicTestAndSet(7, (volatile uint8_t *)&bucket->head)) {
-    }
+  inline void lock(struct bucket* bucket) const {
+    os_unfair_lock_lock(&bucket->lock);
   }
 
   /**
-    Unlock a bucket. Panics if the lock wasn't locked.
+    Unlock a bucket.
   */
-  inline void unlock(struct bucket *bucket) const {
-    if (unlikely(OSAtomicTestAndClear(7, (volatile uint8_t *)&bucket->head) ==
-                 0)) {
-      os_log_error(OS_LOG_DEFAULT,
-                   "SantaCache::unlock(): Tried to unlock an unlocked lock");
-      abort();
-    }
+  inline void unlock(struct bucket* bucket) const {
+    os_unfair_lock_unlock(&bucket->lock);
   }
 
-  uint64_t count_ = 0;
+  std::atomic<uint64_t> count_ = 0;
 
   uint64_t max_size_;
   uint32_t bucket_count_;
 
-  struct bucket *buckets_;
+  struct bucket* buckets_;
 
   /**
     Holder for a 'zero' entry for the current type
@@ -462,6 +511,4 @@ class SantaCache {
   }
 };
 
-#pragma clang diagnostic pop
-
-#endif  // SANTA__SANTA_DRIVER__SANTACACHE_H
+#endif  // SANTA_COMMON_SANTACACHE_H

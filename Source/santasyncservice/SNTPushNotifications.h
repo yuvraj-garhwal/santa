@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -24,16 +24,26 @@
 - (void)ruleSyncSecondsFromNow:(uint64_t)seconds;
 - (void)preflightSync;
 - (void)pushNotificationSyncSecondsFromNow:(uint64_t)seconds;
-- (MOLXPCConnection *)daemonConnection;
+- (MOLXPCConnection*)daemonConnection;
+- (void)eventUploadForPath:(NSString*)path reply:(void (^)(NSError* error))reply;
 @end
 
 @class SNTSyncState;
 
 @protocol SNTPushNotificationsClientDelegate <NSObject>
+
+@property(readonly) NSString* token;
+@property(readonly) NSUInteger fullSyncInterval;
+
 - (instancetype)initWithSyncDelegate:(id<SNTPushNotificationsSyncDelegate>)syncDelegate;
 - (BOOL)isConnected;
-- (void)handlePreflightSyncState:(SNTSyncState *)syncState;
+- (void)handlePreflightSyncState:(SNTSyncState*)syncState;
 
-@property(readonly) NSString *token;
-@property(readonly) NSUInteger fullSyncInterval;
+@optional
+
+/// Force an immediate reconnection attempt.
+/// Use this when external conditions have changed (e.g., network interface reset)
+/// and you want to reconnect without waiting for the normal retry backoff.
+- (void)forceReconnect;
+
 @end

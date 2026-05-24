@@ -1,5 +1,5 @@
 /// Copyright 2015 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@
 #include <string>
 
 #import "Source/common/MOLXPCConnection.h"
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTExportConfiguration.h"
@@ -28,7 +29,9 @@
 #import "Source/common/SNTSystemInfo.h"
 #import "Source/common/SNTXPCControlInterface.h"
 #import "Source/common/String.h"
+#import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 #include "Source/santasyncservice/ProtoTraits.h"
+#import "Source/santasyncservice/SNTSyncConfigBundle.h"
 #import "Source/santasyncservice/SNTSyncLogging.h"
 #import "Source/santasyncservice/SNTSyncState.h"
 #include "google/protobuf/arena.h"
@@ -79,10 +82,10 @@ The following table expands upon the above logic to list most of the permutation
 
 namespace {
 
-void HandleV2Responses(const ::pbv2::PreflightResponse &resp, SNTSyncState *syncState);
+void HandleV2Responses(const ::pbv2::PreflightResponse& resp, SNTSyncState* syncState);
 
 template <bool IsV2>
-BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
+BOOL Preflight(SNTSyncPreflight* self, google::protobuf::Arena* arena,
                SNTSyncType requestSyncType) {
   using Traits = santa::ProtoTraits<IsV2>;
 
@@ -98,8 +101,8 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
   req->set_santa_version(NSStringToUTF8String([SNTSystemInfo santaFullVersion]));
   req->set_primary_user(NSStringToUTF8String(self.syncState.machineOwner));
   if (self.syncState.machineOwnerGroups.count) {
-    google::protobuf::RepeatedPtrField<std::string> *groups = req->mutable_primary_user_groups();
-    for (NSString *group in self.syncState.machineOwnerGroups) {
+    google::protobuf::RepeatedPtrField<std::string>* groups = req->mutable_primary_user_groups();
+    for (NSString* group in self.syncState.machineOwnerGroups) {
       groups->Add(NSStringToUTF8String(group));
     }
   }
@@ -125,7 +128,7 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
     }
   }];
 
-  [rop databaseRulesHash:^(NSString *execRulesHash, NSString *faaRulesHash) {
+  [rop databaseRulesHash:^(NSString* execRulesHash, NSString* faaRulesHash) {
     req->set_rules_hash(NSStringToUTF8String(execRulesHash));
     if constexpr (IsV2) {
       req->set_file_access_rules_hash(NSStringToUTF8String(faaRulesHash));
@@ -149,7 +152,7 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
   }
 
   typename Traits::PreflightResponseT resp;
-  NSError *err = [self performRequest:[self requestWithMessage:req] intoMessage:&resp timeout:30];
+  NSError* err = [self performRequest:[self requestWithMessage:req] intoMessage:&resp timeout:30];
 
   if (err) {
     SLOGE(@"Failed preflight request: %@", err);
@@ -183,11 +186,14 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
     self.syncState.eventBatchSize = resp.batch_size();
   }
 
-  // Don't let these go too low
+  // Only set pushNotificationsFullSyncInterval when the server actually provides a value.
+  // If neither field is set (e.g. sync v1 servers), leave the property nil so that the
+  // push client doesn't adopt a bogus minimum interval.
   uint64_t value = resp.push_notification_full_sync_interval_seconds()
                        ?: resp.deprecated_fcm_full_sync_interval_seconds();
-  self.syncState.pushNotificationsFullSyncInterval =
-      (value < kMinimumFullSyncInterval) ? kMinimumFullSyncInterval : value;
+  if (value > 0) {
+    self.syncState.pushNotificationsFullSyncInterval = @(MAX(value, kMinimumFullSyncInterval));
+  }
 
   value = resp.push_notification_global_rule_sync_deadline_seconds()
               ?: resp.deprecated_fcm_global_rule_sync_deadline_seconds();
@@ -196,10 +202,13 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
           ? kDefaultPushNotificationsGlobalRuleSyncDeadline
           : value;
 
-  // Check if our sync interval has changed
+  // Only set fullSyncInterval when the server actually provides a value.
+  // If the field is unset (protobuf default 0), leave the property nil so the
+  // sync manager falls back to the daemon's persisted interval or the default.
   value = resp.full_sync_interval_seconds();
-  self.syncState.fullSyncInterval =
-      (value < kMinimumFullSyncInterval) ? kMinimumFullSyncInterval : value;
+  if (value > 0) {
+    self.syncState.fullSyncInterval = @(MAX(value, kMinimumFullSyncInterval));
+  }
 
   switch (resp.client_mode()) {
     case Traits::MONITOR: self.syncState.clientMode = SNTClientModeMonitor; break;
@@ -220,12 +229,65 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
     self.syncState.blocklistRegex = StringToNSString(resp.deprecated_blacklist_regex());
   }
 
-  if (resp.has_block_usb_mount()) {
-    self.syncState.blockUSBMount = @(resp.block_usb_mount());
+  // New removable_media_policy takes precedence over deprecated fields.
+  if (resp.has_removable_media_policy()) {
+    const auto& policy = resp.removable_media_policy();
+    switch (policy.action_case()) {
+      case Traits::RemovableMediaPolicyT::kAllow:
+        self.syncState.removableMediaAction = @"Allow";
+        self.syncState.removableMediaRemountFlags = nil;
+        break;
+      case Traits::RemovableMediaPolicyT::kBlock:
+        self.syncState.removableMediaAction = @"Block";
+        self.syncState.removableMediaRemountFlags = nil;
+        break;
+      case Traits::RemovableMediaPolicyT::kRemount: {
+        self.syncState.removableMediaAction = @"Remount";
+        NSMutableArray<NSString*>* flags = [NSMutableArray array];
+        for (const std::string& flag : policy.remount().flags()) {
+          [flags addObject:StringToNSString(flag)];
+        }
+        self.syncState.removableMediaRemountFlags = flags;
+        break;
+      }
+      default: break;
+    }
+  } else if (resp.has_block_usb_mount()) {
+    // Deprecated fallback — convert to new format at parse time.
+    if (resp.block_usb_mount()) {
+      NSMutableArray<NSString*>* flags = [NSMutableArray array];
+      for (const std::string& mode : resp.remount_usb_mode()) {
+        [flags addObject:StringToNSString(mode)];
+      }
+      self.syncState.removableMediaAction = [flags count] > 0 ? @"Remount" : @"Block";
+      self.syncState.removableMediaRemountFlags = [flags count] > 0 ? flags : nil;
+    } else {
+      self.syncState.removableMediaAction = @"Allow";
+      self.syncState.removableMediaRemountFlags = nil;
+    }
+  }
 
-    self.syncState.remountUSBMode = [NSMutableArray array];
-    for (const std::string &mode : resp.remount_usb_mode()) {
-      [(NSMutableArray *)self.syncState.remountUSBMode addObject:StringToNSString(mode)];
+  if (resp.has_encrypted_removable_media_policy()) {
+    const auto& policy = resp.encrypted_removable_media_policy();
+    switch (policy.action_case()) {
+      case Traits::RemovableMediaPolicyT::kAllow:
+        self.syncState.encryptedRemovableMediaAction = @"Allow";
+        self.syncState.encryptedRemovableMediaRemountFlags = nil;
+        break;
+      case Traits::RemovableMediaPolicyT::kBlock:
+        self.syncState.encryptedRemovableMediaAction = @"Block";
+        self.syncState.encryptedRemovableMediaRemountFlags = nil;
+        break;
+      case Traits::RemovableMediaPolicyT::kRemount: {
+        self.syncState.encryptedRemovableMediaAction = @"Remount";
+        NSMutableArray<NSString*>* flags = [NSMutableArray array];
+        for (const std::string& flag : policy.remount().flags()) {
+          [flags addObject:StringToNSString(flag)];
+        }
+        self.syncState.encryptedRemovableMediaRemountFlags = flags;
+        break;
+      }
+      default: break;
     }
   }
 
@@ -236,24 +298,6 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
       case Traits::DISABLE: self.syncState.overrideFileAccessAction = @"DISABLE"; break;
       case Traits::FILE_ACCESS_ACTION_UNSPECIFIED:  // Intentional fallthrough
       default: self.syncState.overrideFileAccessAction = nil; break;
-    }
-  }
-
-  if (resp.has_export_configuration()) {
-    auto exportConfig = resp.export_configuration().signed_post();
-    if (!exportConfig.url().empty() && !exportConfig.form_values().empty()) {
-      NSMutableDictionary *formValues =
-          [NSMutableDictionary dictionaryWithCapacity:exportConfig.form_values().size()];
-      for (const auto &pair : exportConfig.form_values()) {
-        formValues[StringToNSString(pair.first)] = StringToNSString(pair.second);
-      }
-      NSURL *url = [NSURL URLWithString:StringToNSString(exportConfig.url())];
-      if (url) {
-        self.syncState.exportConfig = [[SNTExportConfiguration alloc] initWithURL:url
-                                                                       formValues:formValues];
-      } else {
-        SLOGE(@"Invalid export configuration URL: %@", StringToNSString(exportConfig.url()));
-      }
     }
   }
 
@@ -315,19 +359,50 @@ BOOL Preflight(SNTSyncPreflight *self, google::protobuf::Arena *arena,
     self.syncState.syncType = SNTSyncTypeNormal;
   }
 
+  // When running as sync v1, check if we have a push token chain. If so, save
+  // the chain in the configurator, and check if we now should enable sync v2.
+  // If so, do the preflight again as v2.
+  if (!resp.push_issuer_token().empty() && !resp.push_token().empty()) {
+    self.syncState.pushIssuerJWT = StringToNSString(resp.push_issuer_token());
+    self.syncState.pushJWT = StringToNSString(resp.push_token());
+    SLOGD(@"Preflight V%d: Received push token chain", IsV2 ? 2 : 1);
+  }
+
   if constexpr (IsV2) {
     HandleV2Responses(resp, self.syncState);
   }
 
+  // Update the daemon with the push token chain.
+  [rop updateSyncSettings:PreflightConfigBundle(self.syncState)
+                    reply:^{
+                      SLOGD(@"Preflight V%d: Updated sync settings", IsV2 ? 2 : 1);
+                    }];
+
+  // Check if we need to upgrade to sync v2.
+  if constexpr (!IsV2) {
+    if (self.syncState.pushIssuerJWT.length && self.syncState.pushJWT.length) {
+      __block BOOL isSyncV2 = NO;
+      [rop isSyncV2Enabled:^(BOOL reply) {
+        isSyncV2 = reply;
+      }];
+      if (isSyncV2) {
+        SLOGI(@"Preflight V1: Received a valid push token chain, updating to sync v2");
+        // Force a clean sync to ensure any previously skipped v2 rules are
+        // processed.
+        self.syncState.isSyncV2 = YES;
+        return Preflight<true>(self, arena, SNTSyncTypeClean);
+      }
+    }
+  }
   return YES;
 }
 
-void HandleV2Responses(const ::pbv2::PreflightResponse &resp, SNTSyncState *syncState) {
+void HandleV2Responses(const ::pbv2::PreflightResponse& resp, SNTSyncState* syncState) {
   // Extract NATS push notification configuration
-  LOGD(@"Preflight: Processing push notification configuration");
+  SLOGD(@"Preflight: Processing push notification configuration");
   if (!resp.push_server().empty()) {
     syncState.pushServer = StringToNSString(resp.push_server());
-    LOGD(@"Preflight: Push server: %@", syncState.pushServer);
+    SLOGD(@"Preflight: Push server: %@", syncState.pushServer);
   }
 
   if (!resp.push_key().empty()) {
@@ -340,14 +415,14 @@ void HandleV2Responses(const ::pbv2::PreflightResponse &resp, SNTSyncState *sync
 
   if (!resp.push_deviceid().empty()) {
     syncState.pushDeviceID = StringToNSString(resp.push_deviceid());
-    LOGI(@"Preflight: Received push device ID: %@", syncState.pushDeviceID);
+    SLOGI(@"Preflight: Received push device ID: %@", syncState.pushDeviceID);
   } else {
-    LOGW(@"Preflight: No push device ID received from server");
+    SLOGW(@"Preflight: No push device ID received from server");
   }
 
   if (resp.push_tags_size() > 0) {
-    NSMutableArray *tags = [NSMutableArray arrayWithCapacity:resp.push_tags_size()];
-    for (const auto &tag : resp.push_tags()) {
+    NSMutableArray* tags = [NSMutableArray arrayWithCapacity:resp.push_tags_size()];
+    for (const auto& tag : resp.push_tags()) {
       [tags addObject:StringToNSString(tag)];
     }
     syncState.pushTags = [tags copy];
@@ -356,7 +431,7 @@ void HandleV2Responses(const ::pbv2::PreflightResponse &resp, SNTSyncState *sync
   if (!resp.push_hmac_key().empty()) {
     syncState.pushHMACKey = [NSData dataWithBytes:resp.push_hmac_key().data()
                                            length:resp.push_hmac_key().size()];
-    LOGD(@"Preflight: Received push HMAC key (%zu bytes)", resp.push_hmac_key().size());
+    SLOGD(@"Preflight: Received push HMAC key (%zu bytes)", resp.push_hmac_key().size());
   }
 
   if (resp.has_mode_transition()) {
@@ -366,7 +441,7 @@ void HandleV2Responses(const ::pbv2::PreflightResponse &resp, SNTSyncState *sync
         break;
 
       case ::pbv2::ModeTransition::kOnDemandMonitorMode: {
-        auto &odmm = resp.mode_transition().on_demand_monitor_mode();
+        auto& odmm = resp.mode_transition().on_demand_monitor_mode();
         if (odmm.has_default_duration_minutes()) {
           syncState.modeTransition =
               [[SNTModeTransition alloc] initOnDemandMinutes:odmm.max_minutes()
@@ -388,8 +463,8 @@ void HandleV2Responses(const ::pbv2::PreflightResponse &resp, SNTSyncState *sync
   if (resp.has_block_network_mount()) {
     syncState.blockNetworkMount = @(resp.block_network_mount());
 
-    NSMutableArray<NSString *> *hosts = [NSMutableArray array];
-    for (const std::string &host : resp.allowed_network_mount_hosts()) {
+    NSMutableArray<NSString*>* hosts = [NSMutableArray array];
+    for (const std::string& host : resp.allowed_network_mount_hosts()) {
       [hosts addObject:StringToNSString(host)];
     }
     syncState.allowedNetworkMountHosts = [hosts copy];
@@ -399,14 +474,79 @@ void HandleV2Responses(const ::pbv2::PreflightResponse &resp, SNTSyncState *sync
     syncState.bannedNetworkMountBlockMessage =
         StringToNSString(resp.banned_network_mount_block_message());
   }
+
+  if (resp.has_network_extension()) {
+    syncState.networkExtensionSettings =
+        [[SNTSyncNetworkExtensionSettings alloc] initWithEnable:resp.network_extension().enable()];
+  }
+
+  if (resp.has_file_access_event_detail_url()) {
+    syncState.fileAccessEventDetailURL = StringToNSString(resp.file_access_event_detail_url());
+  }
+
+  if (resp.has_file_access_event_detail_text()) {
+    syncState.fileAccessEventDetailText = StringToNSString(resp.file_access_event_detail_text());
+  }
+
+  // Always set telemetry filter expressions (even if empty) to allow the server to clear them.
+  {
+    NSMutableArray<NSString*>* expressions =
+        [NSMutableArray arrayWithCapacity:resp.telemetry_filter_expressions_size()];
+    for (const auto& expr : resp.telemetry_filter_expressions()) {
+      [expressions addObject:StringToNSString(expr)];
+    }
+    syncState.telemetryFilterExpressions = [expressions copy];
+  }
+
+  // Always set CEL fallback rules (even if empty) to allow the server to clear them.
+  // Limit to 10 rules.
+  {
+    int count = resp.cel_fallback_rules_size();
+    if (count > 10) {
+      SLOGW(@"Received %d CEL fallback rules, only the first 10 will be used", count);
+      count = 10;
+    }
+    SLOGD(@"Received %d CEL fallback rule(s)", count);
+    NSMutableArray<SNTCELFallbackRule*>* rules = [NSMutableArray arrayWithCapacity:count];
+    for (int i = 0; i < count; i++) {
+      const auto& rule = resp.cel_fallback_rules(i);
+      NSString* celExpr = StringToNSString(rule.cel_expr());
+      NSString* customMsg = !rule.custom_msg().empty() ? StringToNSString(rule.custom_msg()) : nil;
+      NSString* customURL = !rule.custom_url().empty() ? StringToNSString(rule.custom_url()) : nil;
+      SLOGD(@"CEL fallback rule %d: expr='%@' customMsg='%@' customURL='%@'", i, celExpr, customMsg,
+            customURL);
+      [rules addObject:[[SNTCELFallbackRule alloc] initWithCELExpr:celExpr
+                                                         customMsg:customMsg
+                                                         customURL:customURL]];
+    }
+    syncState.celFallbackRules = [rules copy];
+  }
+
+  if (resp.has_export_configuration()) {
+    auto exportConfig = resp.export_configuration().signed_post();
+    if (!exportConfig.url().empty() && !exportConfig.form_values().empty()) {
+      NSMutableDictionary* formValues =
+          [NSMutableDictionary dictionaryWithCapacity:exportConfig.form_values().size()];
+      for (const auto& pair : exportConfig.form_values()) {
+        formValues[StringToNSString(pair.first)] = StringToNSString(pair.second);
+      }
+      NSURL* url = [NSURL URLWithString:StringToNSString(exportConfig.url())];
+      if (url) {
+        syncState.exportConfig = [[SNTExportConfiguration alloc] initWithURL:url
+                                                                  formValues:formValues];
+      } else {
+        SLOGE(@"Invalid export configuration URL: %@", StringToNSString(exportConfig.url()));
+      }
+    }
+  }
 }
 
 }  // namespace
 
 @implementation SNTSyncPreflight
 
-- (NSURL *)stageURL {
-  NSString *stageName = [@"preflight" stringByAppendingFormat:@"/%@", self.syncState.machineID];
+- (NSURL*)stageURL {
+  NSString* stageName = [@"preflight" stringByAppendingFormat:@"/%@", self.syncState.machineID];
   return [NSURL URLWithString:stageName relativeToURL:self.syncState.syncBaseURL];
 }
 

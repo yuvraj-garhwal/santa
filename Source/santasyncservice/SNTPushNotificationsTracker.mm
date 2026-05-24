@@ -1,26 +1,28 @@
 /// Copyright 2022 Google Inc. All rights reserved.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
 ///    limitations under the License
 
 #import "Source/santasyncservice/SNTPushNotificationsTracker.h"
 
+#import "Source/common/SNTDeepCopy.h"
 #import "Source/common/SNTLogging.h"
 #import "Source/common/SNTSyncConstants.h"
 
 @interface SNTPushNotificationsTracker ()
 
 @property dispatch_queue_t notificationsQueue;
-@property NSMutableDictionary *notifications;
+@property NSMutableDictionary* notifications;
 @end
 
 @implementation SNTPushNotificationsTracker
@@ -36,7 +38,7 @@
 }
 
 + (instancetype)tracker {
-  static SNTPushNotificationsTracker *tracker;
+  static SNTPushNotificationsTracker* tracker;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
     tracker = [[SNTPushNotificationsTracker alloc] init];
@@ -44,7 +46,7 @@
   return tracker;
 }
 
-- (void)addNotification:(NSDictionary *)notification forHash:(NSString *)hash {
+- (void)addNotification:(NSDictionary*)notification forHash:(NSString*)hash {
   dispatch_async(self.notificationsQueue, ^() {
     // Don't let notifications pile up. In most cases there will only be a single entry pending. It
     // is possible for notifications to make it here but not be displayed. The TODO below is to
@@ -59,17 +61,17 @@
   });
 }
 
-- (void)removeNotificationsForHashes:(NSArray<NSString *> *)hashes {
+- (void)removeNotificationsForHashes:(NSArray<NSString*>*)hashes {
   dispatch_async(self.notificationsQueue, ^() {
     [self.notifications removeObjectsForKeys:hashes];
   });
 }
 
-- (void)decrementPendingRulesForHash:(NSString *)hash totalRuleCount:(NSNumber *)totalRuleCount {
+- (void)decrementPendingRulesForHash:(NSString*)hash totalRuleCount:(NSNumber*)totalRuleCount {
   dispatch_async(self.notificationsQueue, ^() {
-    NSMutableDictionary *notifier = self.notifications[hash];
+    NSMutableDictionary* notifier = self.notifications[hash];
     if (notifier) {
-      NSNumber *remaining = notifier[kFileBundleBinaryCount];
+      NSNumber* remaining = notifier[kFileBundleBinaryCount];
       if (remaining) {  // bundle rule with existing count
         // If the primary hash already has an associated count field, just decrement it.
         notifier[kFileBundleBinaryCount] = @([remaining intValue] - 1);
@@ -88,10 +90,10 @@
   });
 }
 
-- (NSDictionary *)all {
-  __block NSDictionary *d;
+- (NSDictionary*)all {
+  __block NSDictionary* d;
   dispatch_sync(self.notificationsQueue, ^() {
-    d = self.notifications;
+    d = [self.notifications sntDeepCopy];
   });
   return d;
 }

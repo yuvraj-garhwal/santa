@@ -1,17 +1,17 @@
 /// Copyright 2015 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import <Foundation/Foundation.h>
 
@@ -19,6 +19,8 @@
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTFileInfo.h"
+#import "Source/common/SNTLiteDetector.h"
+#import "Source/common/SNTXPCUnprivilegedControlInterface.h"
 #import "Source/santactl/SNTCommand.h"
 #import "Source/santactl/SNTCommandController.h"
 
@@ -37,42 +39,120 @@ REGISTER_COMMAND_NAME(@"version")
   return NO;
 }
 
-+ (NSString *)shortHelpText {
++ (NSString*)shortHelpText {
   return @"Show Santa component versions.";
 }
 
-+ (NSString *)longHelpText {
++ (NSString*)longHelpText {
   return (@"Show versions of all Santa components.\n"
           @"  Use --json to output in JSON format.");
 }
 
-- (void)runWithArguments:(NSArray *)arguments {
+- (void)runWithArguments:(NSArray*)arguments {
+  BOOL isLite = santa::SNTIsLiteInstall();
+  BOOL hasNetd = [[NSFileManager defaultManager] fileExistsAtPath:@(kSantaNetdPath)];
+
+  // Best-effort connection to santad for querying santanetd info.
+  // Skip XPC queries if the connection fails to avoid unnecessary timeouts.
+  NSDictionary* loadedNetdInfo = nil;
+  BOOL netExtEnabled = NO;
+  [self.daemonConn resume];
+  if (self.daemonConn.isConnected) {
+    loadedNetdInfo = [self queryLoadedNetdBundleInfo];
+    netExtEnabled = [self queryNetworkExtensionEnabled];
+  }
+  NSString* loadedNetdVersion = [self composeVersionsFromDict:loadedNetdInfo];
+  NSString* bundledNetdVersion = hasNetd ? [self santanetdBundledVersion] : @"";
+
   if ([arguments containsObject:@"--json"]) {
-    NSDictionary *versions = @{
+    NSMutableDictionary* versions = [@{
       @"santad" : [self santadVersion],
       @"santactl" : [self santactlVersion],
       @"SantaGUI" : [self santaAppVersion],
-    };
-    NSData *versionsData = [NSJSONSerialization dataWithJSONObject:versions
+    } mutableCopy];
+
+    if (isLite) {
+      versions[@"edition"] = @"Lite";
+    }
+
+    if (loadedNetdVersion.length > 0) {
+      versions[@"santanetd"] = loadedNetdVersion;
+      if (bundledNetdVersion.length > 0 &&
+          ![loadedNetdVersion isEqualToString:bundledNetdVersion]) {
+        versions[@"santanetd_bundled"] = bundledNetdVersion;
+      }
+    } else if (bundledNetdVersion.length > 0 && netExtEnabled) {
+      versions[@"santanetd"] = bundledNetdVersion;
+    }
+
+    NSData* versionsData = [NSJSONSerialization dataWithJSONObject:versions
                                                            options:NSJSONWritingPrettyPrinted
                                                              error:nil];
-    NSString *versionsStr = [[NSString alloc] initWithData:versionsData
+    NSString* versionsStr = [[NSString alloc] initWithData:versionsData
                                                   encoding:NSUTF8StringEncoding];
     printf("%s\n", [versionsStr UTF8String]);
   } else {
-    printf("%-15s | %s\n", "santad", [[self santadVersion] UTF8String]);
-    printf("%-15s | %s\n", "santactl", [[self santactlVersion] UTF8String]);
-    printf("%-15s | %s\n", "SantaGUI", [[self santaAppVersion] UTF8String]);
+    if (isLite) {
+      printf("%-20s | %s\n", "Edition", "Lite");
+    }
+    printf("%-20s | %s\n", "santad", [[self santadVersion] UTF8String]);
+    printf("%-20s | %s\n", "santactl", [[self santactlVersion] UTF8String]);
+    printf("%-20s | %s\n", "SantaGUI", [[self santaAppVersion] UTF8String]);
+
+    if (loadedNetdVersion.length > 0) {
+      if (bundledNetdVersion.length > 0 &&
+          ![loadedNetdVersion isEqualToString:bundledNetdVersion]) {
+        printf("%-20s | %s (bundled: %s)\n", "santanetd (BETA)", [loadedNetdVersion UTF8String],
+               [bundledNetdVersion UTF8String]);
+      } else {
+        printf("%-20s | %s\n", "santanetd (BETA)", [loadedNetdVersion UTF8String]);
+      }
+    } else if (bundledNetdVersion.length > 0 && netExtEnabled) {
+      printf("%-20s | %s\n", "santanetd (BETA)", [bundledNetdVersion UTF8String]);
+    }
   }
   exit(0);
 }
 
-- (NSString *)composeVersionsFromDict:(NSDictionary *)dict {
-  if (!dict[@"CFBundleVersion"]) return @"";
-  NSString *productVersion = dict[@"CFBundleShortVersionString"];
-  NSString *buildVersion = [[dict[@"CFBundleVersion"] componentsSeparatedByString:@"."] lastObject];
+- (NSDictionary*)queryLoadedNetdBundleInfo {
+  dispatch_semaphore_t sema = dispatch_semaphore_create(0);
+  self.daemonConn.invalidationHandler = ^{
+    dispatch_semaphore_signal(sema);
+  };
 
-  NSString *commitHash = dict[@"SNTCommitHash"];
+  __block NSDictionary* result = nil;
+  [[self.daemonConn remoteObjectProxy]
+      networkExtensionLoadedBundleVersionInfo:^(NSDictionary* bundleInfo) {
+        result = bundleInfo;
+        dispatch_semaphore_signal(sema);
+      }];
+
+  dispatch_semaphore_wait(sema, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+  return result;
+}
+
+- (BOOL)queryNetworkExtensionEnabled {
+  dispatch_semaphore_t sema = dispatch_semaphore_create(0);
+  self.daemonConn.invalidationHandler = ^{
+    dispatch_semaphore_signal(sema);
+  };
+
+  __block BOOL enabled = NO;
+  [[self.daemonConn remoteObjectProxy] networkExtensionEnabled:^(BOOL result) {
+    enabled = result;
+    dispatch_semaphore_signal(sema);
+  }];
+
+  dispatch_semaphore_wait(sema, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+  return enabled;
+}
+
+- (NSString*)composeVersionsFromDict:(NSDictionary*)dict {
+  if (!dict[@"CFBundleVersion"]) return @"";
+  NSString* productVersion = dict[@"CFBundleShortVersionString"];
+  NSString* buildVersion = [[dict[@"CFBundleVersion"] componentsSeparatedByString:@"."] lastObject];
+
+  NSString* commitHash = dict[@"SNTCommitHash"];
   if (commitHash.length > 8) {
     commitHash = [commitHash substringToIndex:8];
   }
@@ -81,18 +161,23 @@ REGISTER_COMMAND_NAME(@"version")
       stringWithFormat:@"%@ (build %@, commit %@)", productVersion, buildVersion, commitHash];
 }
 
-- (NSString *)santadVersion {
-  SNTFileInfo *daemonInfo = [[SNTFileInfo alloc] initWithPath:@(kSantaDPath)];
+- (NSString*)santadVersion {
+  SNTFileInfo* daemonInfo = [[SNTFileInfo alloc] initWithPath:@(kSantaDPath)];
   return [self composeVersionsFromDict:daemonInfo.infoPlist];
 }
 
-- (NSString *)santaAppVersion {
-  SNTFileInfo *guiInfo = [[SNTFileInfo alloc] initWithPath:@(kSantaAppPath)];
+- (NSString*)santaAppVersion {
+  SNTFileInfo* guiInfo = [[SNTFileInfo alloc] initWithPath:@(kSantaAppPath)];
   return [self composeVersionsFromDict:guiInfo.infoPlist];
 }
 
-- (NSString *)santactlVersion {
+- (NSString*)santactlVersion {
   return [self composeVersionsFromDict:[[NSBundle mainBundle] infoDictionary]];
+}
+
+- (NSString*)santanetdBundledVersion {
+  SNTFileInfo* netdInfo = [[SNTFileInfo alloc] initWithPath:@(kSantaNetdPath)];
+  return [self composeVersionsFromDict:netdInfo.infoPlist];
 }
 
 @end

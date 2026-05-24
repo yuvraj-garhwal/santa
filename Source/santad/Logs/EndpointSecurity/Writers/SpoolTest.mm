@@ -1,11 +1,11 @@
 /// Copyright 2022 Google LLC
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -41,10 +41,10 @@ using santa::SpoolPeer;
 @interface SpoolTest : XCTestCase
 @property dispatch_queue_t q;
 @property dispatch_source_t timer;
-@property NSFileManager *fileMgr;
-@property NSString *testDir;
-@property NSString *baseDir;
-@property NSString *spoolDir;
+@property NSFileManager* fileMgr;
+@property NSString* testDir;
+@property NSString* baseDir;
+@property NSString* spoolDir;
 @end
 
 @implementation SpoolTest
@@ -84,7 +84,7 @@ using santa::SpoolPeer;
 - (void)testWriteAnyBatcher {
   const size_t writeSize = 50;
   const uint64 periodicFlushMS = 400;
-  NSError *err = nil;
+  NSError* err = nil;
 
   dispatch_semaphore_t semaWrite = dispatch_semaphore_create(0);
   dispatch_semaphore_t semaFlush = dispatch_semaphore_create(0);
@@ -147,7 +147,7 @@ using santa::SpoolPeer;
 - (void)testWriteStreamBatcher {
   const size_t writeSize = 50;
   const uint64 periodicFlushMS = 400;
-  NSError *err = nil;
+  NSError* err = nil;
 
   dispatch_semaphore_t semaWrite = dispatch_semaphore_create(0);
   dispatch_semaphore_t semaFlush = dispatch_semaphore_create(0);

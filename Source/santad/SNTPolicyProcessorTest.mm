@@ -1,35 +1,49 @@
 /// Copyright 2024 Google Inc. All rights reserved.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import "Source/santad/SNTPolicyProcessor.h"
 
+#import <EndpointSecurity/EndpointSecurity.h>
 #import <Foundation/Foundation.h>
+#include <Kernel/kern/cs_blobs.h>
+#import <OCMock/OCMock.h>
 #import <XCTest/XCTest.h>
 
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTCachedDecision.h"
 #import "Source/common/SNTCommonEnums.h"
+#import "Source/common/SNTConfigState.h"
 #import "Source/common/SNTConfigurator.h"
+#import "Source/common/SNTFileInfo.h"
 #import "Source/common/SNTRule.h"
 #import "Source/common/SNTRuleIdentifiers.h"
+#import "Source/common/TestUtils.h"
 #import "Source/common/cel/Activation.h"
-#import "Source/santad/SNTPolicyProcessor.h"
+#import "Source/santad/DataLayer/SNTRuleTable.h"
+#include "Source/santad/EntitlementsFilter.h"
 
-#import "cel/v1.pb.h"
+#include "cel/v1.pb.h"
 
-extern struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd);
+extern struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd);
 
-BOOL CompareMaybeNilStrings(NSString *s1, NSString *s2) {
+@interface SNTPolicyProcessor (Testing)
+- (BOOL)evaluateCELFallbackExpressions:(SNTCachedDecision*)cd
+                    activationCallback:(ActivationCallbackBlock)activationCallback;
+@end
+
+BOOL CompareMaybeNilStrings(NSString* s1, NSString* s2) {
   return (!s1 && !s2) || [s1 isEqualToString:s2];
 }
 
@@ -54,7 +68,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 @interface SNTPolicyProcessorTest : XCTestCase
-@property SNTPolicyProcessor *processor;
+@property SNTPolicyProcessor* processor;
 @end
 
 @implementation SNTPolicyProcessorTest
@@ -62,13 +76,17 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
   self.processor = [[SNTPolicyProcessor alloc] init];
 }
 
-- (void)testRule:(SNTRule *)rule
+- (void)tearDown {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[]];
+}
+
+- (void)testRule:(SNTRule*)rule
      transitiveRules:(BOOL)transitiveRules
                final:(BOOL)final
              matches:(BOOL)matches
               silent:(BOOL)silent
     expectedDecision:(SNTEventState)decision {
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
   if (matches) {
     switch (rule.type) {
       case SNTRuleTypeBinary: cd.sha256 = rule.identifier; break;
@@ -98,7 +116,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForBlockByCDHashRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"CDHASH",
     @"identifier" : @"a023fbe5361a5bbd793dc3889556e93f41ec9bb8",
     @"policy" : @"BLOCKLIST"
@@ -121,7 +139,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForSilentBlockByCDHashRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"CDHASH",
     @"identifier" : @"a023fbe5361a5bbd793dc3889556e93f41ec9bb8",
     @"policy" : @"SILENT_BLOCKLIST"
@@ -145,7 +163,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForAllowbyCDHashRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"CDHASH",
     @"identifier" : @"a023fbe5361a5bbd793dc3889556e93f41ec9bb8",
     @"policy" : @"ALLOWLIST"
@@ -169,7 +187,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForBlockBySHA256RuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"BINARY",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"BLOCKLIST"
@@ -194,7 +212,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForSilenBlockBySHA256RuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"BINARY",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"SILENT_BLOCKLIST"
@@ -219,7 +237,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForAllowBySHA256RuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"BINARY",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"ALLOWLIST"
@@ -243,7 +261,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForSigningIDBlockRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"SIGNINGID",
     @"identifier" : @"ABCDEFGHIJ:ABCDEFGHIJ",
     @"policy" : @"BLOCKLIST"
@@ -268,7 +286,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 // Signing ID rules
 - (void)testDecisionForSigningIDSilentBlockRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"SIGNINGID",
     @"identifier" : @"TEAMID1234:ABCDEFGHIJ",
     @"policy" : @"SILENT_BLOCKLIST"
@@ -292,7 +310,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForSigningIDAllowRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"SIGNINGID",
     @"identifier" : @"TEAMID1234:ABCDEFGHIJ",
     @"policy" : @"ALLOWLIST"
@@ -317,7 +335,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 //  Certificate rules
 - (void)testDecisionForCertificateBlockRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"CERTIFICATE",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"BLOCKLIST"
@@ -341,7 +359,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForCertificateSilentBlockRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"CERTIFICATE",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"SILENT_BLOCKLIST"
@@ -365,7 +383,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForCertificateAllowRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"CERTIFICATE",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"ALLOWLIST"
@@ -390,7 +408,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 // Team ID rules
 - (void)testDecisionForTeamIDBlockRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"TEAMID",
     @"identifier" : @"TEAMID1234",
     @"policy" : @"BLOCKLIST"
@@ -414,7 +432,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForTeamIDSilentBlockRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"TEAMID",
     @"identifier" : @"TEAMID1234",
     @"policy" : @"SILENT_BLOCKLIST"
@@ -438,7 +456,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testDecisionForTeamIDAllowRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"TEAMID",
     @"identifier" : @"TEAMID1234",
     @"policy" : @"ALLOWLIST"
@@ -464,7 +482,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 // Compiler rules
 // CDHash
 - (void)testDecisionForCDHashCompilerRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"CDHASH",
     @"identifier" : @"a023fbe5361a5bbd793dc3889556e93f41ec9bb8",
     @"policy" : @"ALLOWLIST_COMPILER"
@@ -489,7 +507,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 // SHA256
 - (void)testDecisionForSHA256CompilerRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"BINARY",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"ALLOWLIST_COMPILER"
@@ -514,7 +532,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 // SigningID
 - (void)testDecisionForSigningIDCompilerRuleMatches {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"SIGNINGID",
     @"identifier" : @"TEAMID1234:ABCDEFGHIJ",
     @"policy" : @"ALLOWLIST_COMPILER"
@@ -539,7 +557,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 // Transitive allowlist rules
 - (void)testDecisionForTransitiveAllowlistRuleMatches {
-  SNTRule *rule = [[SNTRule alloc]
+  SNTRule* rule = [[SNTRule alloc]
       initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
                    state:SNTRuleStateAllowTransitive
                     type:SNTRuleTypeBinary];
@@ -562,7 +580,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
 - (void)testEnsureANonMatchingRuleResultsInUnknown {
   // Set to an invalid state
-  SNTRule *rule = [[SNTRule alloc]
+  SNTRule* rule = [[SNTRule alloc]
       initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
                    state:static_cast<SNTRuleState>(88888)
                     type:SNTRuleTypeBinary];
@@ -583,7 +601,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testEnsureCustomURLAndMessageAreSet {
-  SNTRule *rule = [[SNTRule alloc] initWithDictionary:@{
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
     @"rule_type" : @"BINARY",
     @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
     @"policy" : @"ALLOWLIST",
@@ -594,7 +612,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 
   XCTAssertNotNil(rule, "invalid test rule dictionary");
 
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
   cd.sha256 = rule.identifier;
 
   [self.processor decision:cd forRule:rule withTransitiveRules:YES andCELActivationCallback:nil];
@@ -604,7 +622,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
 }
 
 - (void)testCreateRuleIDs {
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
 
   cd.cdhash = @"mycdhash";
   cd.sha256 = @"myhash";
@@ -664,9 +682,12 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     auto makeActivation =
         [&]<bool IsV2>() -> std::unique_ptr<::google::api::expr::runtime::BaseActivation> {
       using ExecutableFileT = typename santa::cel::CELProtoTraits<IsV2>::ExecutableFileT;
+      using AncestorT = typename santa::cel::CELProtoTraits<IsV2>::AncestorT;
+      using FileDescriptorT = typename santa::cel::CELProtoTraits<IsV2>::FileDescriptorT;
       auto ef = std::make_unique<ExecutableFileT>();
       ef->mutable_signing_time()->set_seconds(1717987200);
       ef->mutable_secure_signing_time()->set_seconds(1717987200);
+
       return std::make_unique<santa::cel::Activation<IsV2>>(
           std::move(ef),
           ^std::vector<std::string>() {
@@ -681,6 +702,15 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
           },
           ^std::string() {
             return "/";
+          },
+          ^std::string() {
+            return "/usr/bin/test";
+          },
+          ^std::vector<AncestorT>() {
+            return {};
+          },
+          ^std::vector<FileDescriptorT>() {
+            return {};
           });
     };
 
@@ -691,7 +721,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     }
   };
 
-  SNTRule * (^createCELRule)(NSString *, BOOL) = ^SNTRule *(NSString *celExpr, BOOL v2) {
+  SNTRule* (^createCELRule)(NSString*, BOOL) = ^SNTRule*(NSString* celExpr, BOOL v2) {
     return [[SNTRule alloc]
         initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
                      state:v2 ? SNTRuleStateCELv2 : SNTRuleStateCEL
@@ -701,11 +731,13 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
                  timestamp:0
                    comment:nil
                    celExpr:celExpr
+            seatbeltPolicy:nil
+                    ruleId:0
                      error:NULL];
   };
   {
-    SNTRule *r = createCELRule(@"target.signing_time > timestamp(1717987100)", true);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"target.signing_time > timestamp(1717987100)", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -716,8 +748,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertTrue(cd.cacheable);
   }
   {
-    SNTRule *r = createCELRule(@"target.signing_time < timestamp(1717987100)", false);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"target.signing_time < timestamp(1717987100)", false);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -728,8 +760,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertTrue(cd.cacheable);
   }
   {
-    SNTRule *r = createCELRule(@"'arg1' in args", false);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"'arg1' in args", false);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -740,8 +772,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule *r = createCELRule(@"has(envs.ENV_VARIABLE1)", false);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"has(envs.ENV_VARIABLE1)", false);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -752,8 +784,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule *r = createCELRule(@"'--inspect' in args ? ALLOWLIST : SILENT_BLOCKLIST", false);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"'--inspect' in args ? ALLOWLIST : SILENT_BLOCKLIST", false);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -764,8 +796,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule *r = createCELRule(@"euid != 0", true);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"euid != 0", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -776,8 +808,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule *r = createCELRule(@"cwd != '/Users/foo'", false);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"cwd != '/Users/foo'", false);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -788,8 +820,8 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.cacheable);
   }
   {
-    SNTRule *r = createCELRule(@"euid == 0 ? REQUIRE_TOUCHID : ALLOWLIST", true);
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTRule* r = createCELRule(@"euid == 0 ? REQUIRE_TOUCHID : ALLOWLIST", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.sha256 = r.identifier;
     [self.processor decision:cd
                          forRule:r
@@ -800,6 +832,550 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
     XCTAssertFalse(cd.silentBlock);
     XCTAssertFalse(cd.cacheable);
   }
+  {
+    // CELv2 expression returning SEATBELT: rule starts at the block state for
+    // its rule type, with cd.seatbeltRequired set so the execution controller
+    // can enforce the expectation; non-cacheable because santactl registers
+    // a fresh expectation per exec.
+    SNTRule* r = createCELRule(@"SEATBELT", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
+    XCTAssertTrue(cd.seatbeltRequired);
+    XCTAssertFalse(cd.cacheable);
+  }
+  {
+    // Direct seatbelt rule (no CEL): same expectations as above, plus a
+    // non-empty seatbeltPolicy on the rule.
+    SNTRule* r = [[SNTRule alloc]
+        initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+                     state:SNTRuleStateSeatbelt
+                      type:SNTRuleTypeBinary
+                 customMsg:nil
+                 customURL:nil
+                 timestamp:0
+                   comment:nil
+                   celExpr:nil
+            seatbeltPolicy:@"(version 1)(deny default)"
+                    ruleId:0
+                     error:NULL];
+    XCTAssertNotNil(r);
+    XCTAssertEqualObjects(r.seatbeltPolicy, @"(version 1)(deny default)");
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
+    XCTAssertTrue(cd.seatbeltRequired);
+    XCTAssertFalse(cd.cacheable);
+  }
+}
+
+- (void)testCELAncestors {
+  using AncestorT = santa::cel::CELProtoTraits<true>::AncestorT;
+
+  ActivationCallbackBlock activation =
+      ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool useV2) {
+    auto makeActivation =
+        [&]<bool IsV2>() -> std::unique_ptr<::google::api::expr::runtime::BaseActivation> {
+      using ExecutableFileT = typename santa::cel::CELProtoTraits<IsV2>::ExecutableFileT;
+      using ActivationAncestorT = typename santa::cel::CELProtoTraits<IsV2>::AncestorT;
+      using ActivationFileDescriptorT = typename santa::cel::CELProtoTraits<IsV2>::FileDescriptorT;
+      auto ef = std::make_unique<ExecutableFileT>();
+
+      return std::make_unique<santa::cel::Activation<IsV2>>(
+          std::move(ef),
+          ^std::vector<std::string>() {
+            return std::vector<std::string>{"./malware", "--stealth"};
+          },
+          ^std::map<std::string, std::string>() {
+            return std::map<std::string, std::string>{};
+          },
+          ^uid_t() {
+            return 501;
+          },
+          ^std::string() {
+            return "/Users/admin";
+          },
+          ^std::string() {
+            return "/usr/bin/test";
+          },
+          ^std::vector<ActivationAncestorT>() {
+            if constexpr (IsV2) {
+              AncestorT launchd;
+              launchd.set_path("/sbin/launchd");
+              launchd.set_signing_id("platform:com.apple.xpc.launchd");
+              launchd.set_team_id("");
+              launchd.set_cdhash("abcd1234abcd1234abcd1234abcd1234abcd1234");
+
+              AncestorT terminal;
+              terminal.set_path("/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
+              terminal.set_signing_id("platform:com.apple.Terminal");
+              terminal.set_team_id("");
+              terminal.set_cdhash("ef012345ef012345ef012345ef012345ef012345");
+
+              AncestorT zsh;
+              zsh.set_path("/bin/zsh");
+              zsh.set_signing_id("platform:com.apple.zsh");
+              zsh.set_team_id("");
+              zsh.set_cdhash("56789abc56789abc56789abc56789abc56789abc");
+
+              AncestorT curl;
+              curl.set_path("/usr/bin/curl");
+              curl.set_signing_id("platform:com.apple.curl");
+              curl.set_team_id("");
+              curl.set_cdhash("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+
+              return std::vector<AncestorT>{curl, zsh, terminal, launchd};
+            } else {
+              return {};
+            }
+          },
+          ^std::vector<ActivationFileDescriptorT>() {
+            return {};
+          });
+    };
+
+    if (useV2) {
+      return makeActivation.operator()<true>();
+    } else {
+      return makeActivation.operator()<false>();
+    }
+  };
+
+  SNTRule* (^createCELRule)(NSString*, BOOL) = ^SNTRule*(NSString* celExpr, BOOL v2) {
+    return [[SNTRule alloc]
+        initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+                     state:v2 ? SNTRuleStateCELv2 : SNTRuleStateCEL
+                      type:SNTRuleTypeBinary
+                 customMsg:nil
+                 customURL:nil
+                 timestamp:0
+                   comment:nil
+                   celExpr:celExpr
+            seatbeltPolicy:nil
+                    ruleId:0
+                     error:NULL];
+  };
+
+  // Test: Check that an ancestor with a specific path exists
+  {
+    SNTRule* r = createCELRule(@"ancestors.exists(a, a.path == '/bin/zsh')", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
+    XCTAssertFalse(cd.cacheable);
+  }
+
+  // Test: Check that no ancestor matches a non-existent path
+  {
+    SNTRule* r = createCELRule(@"ancestors.exists(a, a.path == '/usr/bin/python3')", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
+    XCTAssertFalse(cd.cacheable);
+  }
+
+  // Test: Block if any ancestor has a specific signing_id
+  {
+    SNTRule* r = createCELRule(@"ancestors.exists(a, a.signing_id == 'platform:com.apple.curl') "
+                                "? BLOCKLIST : ALLOWLIST",
+                               true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
+    XCTAssertFalse(cd.silentBlock);
+    XCTAssertFalse(cd.cacheable);
+  }
+
+  // Test: Verify all ancestors are platform binaries (signing_id starts with "platform:")
+  {
+    SNTRule* r = createCELRule(@"ancestors.all(a, a.signing_id.startsWith('platform:'))", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
+    XCTAssertFalse(cd.cacheable);
+  }
+
+  // Test: Check ancestor list size
+  {
+    SNTRule* r = createCELRule(@"size(ancestors) == 4", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
+    XCTAssertFalse(cd.cacheable);
+  }
+
+  // Test: Block if launched from Terminal (checking ancestor path with endsWith)
+  {
+    SNTRule* r = createCELRule(
+        @"ancestors.exists(a, a.path.endsWith('/Terminal')) ? BLOCKLIST : ALLOWLIST", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateBlockBinary);
+    XCTAssertFalse(cd.silentBlock);
+    XCTAssertFalse(cd.cacheable);
+  }
+
+  // Test: Match ancestor by cdhash
+  {
+    SNTRule* r = createCELRule(
+        @"ancestors.exists(a, a.cdhash == 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef')", true);
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+    cd.sha256 = r.identifier;
+    [self.processor decision:cd
+                         forRule:r
+             withTransitiveRules:YES
+        andCELActivationCallback:activation];
+    XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
+    XCTAssertFalse(cd.cacheable);
+  }
+}
+
+#pragma mark - CEL Fallback Expression Tests
+
+- (ActivationCallbackBlock)fallbackTestActivationCallback {
+  return ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool useV2) {
+    using ExecutableFileT = typename santa::cel::CELProtoTraits<true>::ExecutableFileT;
+    using AncestorT = typename santa::cel::CELProtoTraits<true>::AncestorT;
+    using FileDescriptorT = typename santa::cel::CELProtoTraits<true>::FileDescriptorT;
+
+    auto ef = std::make_unique<ExecutableFileT>();
+    ef->set_signing_id("ZMCG7MLDV9:com.example.testbinary");
+
+    if (useV2) {
+      return std::make_unique<santa::cel::Activation<true>>(
+          std::move(ef),
+          ^std::vector<std::string>() {
+            return {"arg0", "arg1"};
+          },
+          ^std::map<std::string, std::string>() {
+            return {{"HOME", "/Users/test"}};
+          },
+          ^uid_t() {
+            return 501;
+          },
+          ^std::string() {
+            return "/tmp";
+          },
+          ^std::string() {
+            return "/usr/bin/test";
+          },
+          ^std::vector<AncestorT>() {
+            return {};
+          },
+          ^std::vector<FileDescriptorT>() {
+            return {};
+          });
+    } else {
+      using V1FileT = typename santa::cel::CELProtoTraits<false>::ExecutableFileT;
+      using V1AncestorT = typename santa::cel::CELProtoTraits<false>::AncestorT;
+      using V1FileDescriptorT = typename santa::cel::CELProtoTraits<false>::FileDescriptorT;
+      auto v1ef = std::make_unique<V1FileT>();
+      return std::make_unique<santa::cel::Activation<false>>(
+          std::move(v1ef),
+          ^std::vector<std::string>() {
+            return {};
+          },
+          ^std::map<std::string, std::string>() {
+            return {};
+          },
+          ^uid_t() {
+            return 0;
+          },
+          ^std::string() {
+            return "";
+          },
+          ^std::string() {
+            return "/usr/bin/test";
+          },
+          ^std::vector<V1AncestorT>() {
+            return {};
+          },
+          ^std::vector<V1FileDescriptorT>() {
+            return {};
+          });
+    }
+  };
+}
+
+- (SNTCELFallbackRule*)ruleWithExpr:(NSString*)expr {
+  return [[SNTCELFallbackRule alloc] initWithCELExpr:expr customMsg:nil customURL:nil];
+}
+
+- (void)testCELFallbackExpressionAllow {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"ALLOWLIST"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
+}
+
+- (void)testCELFallbackExpressionBlock {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"BLOCKLIST"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
+}
+
+- (void)testCELFallbackExpressionSilentBlock {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"SILENT_BLOCKLIST"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
+  XCTAssertTrue(cd.silentBlock);
+}
+
+- (void)testCELFallbackUnspecifiedSkipsToNext {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"UNSPECIFIED"],
+    [self ruleWithExpr:@"ALLOWLIST"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
+}
+
+- (void)testCELFallbackAllUnspecifiedFallsThrough {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"UNSPECIFIED"],
+    [self ruleWithExpr:@"UNSPECIFIED"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertFalse(handled);
+}
+
+- (void)testCELFallbackFirstMatchWins {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"BLOCKLIST"],
+    [self ruleWithExpr:@"ALLOWLIST"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
+}
+
+- (void)testCELFallbackEmptyRulesReturnNO {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertFalse(handled);
+}
+
+- (void)testCELFallbackWithTargetField {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self
+        ruleWithExpr:
+            @"target.signing_id == 'ZMCG7MLDV9:com.example.testbinary' ? ALLOWLIST : UNSPECIFIED"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateAllowCELFallback);
+}
+
+- (void)testCELFallbackUncacheableFieldsAreAvailable {
+  // The full activation (including args) is passed through to fallback rules.
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"size(args) > 0 ? BLOCKLIST : UNSPECIFIED"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  // args has ["arg0", "arg1"], so size(args) > 0 is true, returning BLOCKLIST
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
+}
+
+- (void)testCELFallbackInvalidExpressionSkipped {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"this is invalid !!!"],
+    [self ruleWithExpr:@"ALLOWLIST"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertFalse(handled);
+}
+
+- (void)testCELFallbackNilActivationCallbackReturnNO {
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[
+    [self ruleWithExpr:@"ALLOWLIST"],
+  ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled = [self.processor evaluateCELFallbackExpressions:cd activationCallback:nil];
+  XCTAssertFalse(handled);
+}
+
+- (void)testCELFallbackCustomMsgAndURL {
+  SNTCELFallbackRule* rule =
+      [[SNTCELFallbackRule alloc] initWithCELExpr:@"BLOCKLIST"
+                                        customMsg:@"Custom block message"
+                                        customURL:@"https://example.com/details"];
+  [[SNTConfigurator configurator] setSyncServerCELFallbackRules:@[ rule ]];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = @"aabbccdd";
+
+  BOOL handled =
+      [self.processor evaluateCELFallbackExpressions:cd
+                                  activationCallback:[self fallbackTestActivationCallback]];
+  XCTAssertTrue(handled);
+  XCTAssertEqual(cd.decision, SNTEventStateBlockCELFallback);
+  XCTAssertEqualObjects(cd.customMsg, @"Custom block message");
+  XCTAssertEqualObjects(cd.customURL, @"https://example.com/details");
+}
+
+- (void)testRuleIdPropagation {
+  SNTRule* rule = [[SNTRule alloc] initWithIdentifier:@"a023fbe5361a5bbd793dc3889556e93f41ec9bb8"
+                                                state:SNTRuleStateBlock
+                                                 type:SNTRuleTypeCDHash
+                                            customMsg:nil
+                                            customURL:nil
+                                              celExpr:nil
+                                       seatbeltPolicy:nil
+                                               ruleId:42];
+
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.cdhash = rule.identifier;
+  [self.processor decision:cd forRule:rule withTransitiveRules:YES andCELActivationCallback:nil];
+  XCTAssertEqual(cd.decision, SNTEventStateBlockCDHash);
+  XCTAssertEqual(cd.ruleId, 42LL);
+}
+
+- (void)testRuleIdZeroWhenNotSet {
+  SNTRule* rule = [[SNTRule alloc] initWithDictionary:@{
+    @"rule_type" : @"BINARY",
+    @"identifier" : @"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+    @"policy" : @"ALLOWLIST"
+  }
+                                                error:nil];
+  XCTAssertNotNil(rule);
+
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.sha256 = rule.identifier;
+  [self.processor decision:cd forRule:rule withTransitiveRules:YES andCELActivationCallback:nil];
+  XCTAssertEqual(cd.decision, SNTEventStateAllowBinary);
+  XCTAssertEqual(cd.ruleId, 0LL);
+}
+
+- (SNTCachedDecision*)decisionForPlatformBinary:(BOOL)isPlatformBinary {
+  // Class-mock the rule table so it returns nil for every lookup, leaving
+  // the platform-binary case as the only decision path that can fire.
+  id mockRuleTable = OCMClassMock([SNTRuleTable class]);
+  SNTPolicyProcessor* processor =
+      [[SNTPolicyProcessor alloc] initWithRuleTable:mockRuleTable
+                                 entitlementsFilter:santa::EntitlementsFilter::Create(@[], @[])];
+
+  // /bin/ls is an Apple-signed platform binary present on every macOS host.
+  SNTFileInfo* fi = [[SNTFileInfo alloc] initWithPath:@"/bin/ls"];
+  XCTAssertNotNil(fi);
+
+  es_file_t file = MakeESFile("/bin/ls");
+  es_process_t proc = MakeESProcess(&file);
+  proc.is_platform_binary = isPlatformBinary;
+  proc.codesigning_flags = CS_SIGNED | CS_VALID;
+
+  SNTConfigState* configState =
+      [[SNTConfigState alloc] initWithConfig:[SNTConfigurator configurator]];
+
+  return [processor decisionForFileInfo:fi
+                          targetProcess:&proc
+                            configState:configState
+                     activationCallback:nil
+                         cachedDecision:nil];
+}
+
+- (void)testDecisionAllowsPlatformBinary {
+  SNTCachedDecision* cd = [self decisionForPlatformBinary:YES];
+  XCTAssertEqual(cd.decision, SNTEventStateAllowPlatform);
+  XCTAssertEqualObjects(cd.decisionExtra, @"Platform Binary");
+}
+
+- (void)testDecisionDoesNotApplyPlatformBinaryToNonPlatformBinaries {
+  SNTCachedDecision* cd = [self decisionForPlatformBinary:NO];
+  XCTAssertNotEqual(cd.decision, SNTEventStateAllowPlatform);
+  XCTAssertNotEqualObjects(cd.decisionExtra, @"Platform Binary");
 }
 
 @end

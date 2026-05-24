@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -38,6 +38,7 @@ import santa_gui_SNTMessageView
     customURL: NSString?,
     configState: SNTConfigState,
     bundleProgress: SNTBundleProgress,
+    silenceable: Bool,
     uiStateCallback: ((TimeInterval) -> Void)?,
     replyCallback: ((Bool) -> Void)?
   ) -> NSViewController {
@@ -49,6 +50,7 @@ import santa_gui_SNTMessageView
         customURL: customURL,
         configState: configState,
         bundleProgress: bundleProgress,
+        silenceable: silenceable,
         uiStateCallback: uiStateCallback,
         replyCallback: replyCallback
       )
@@ -59,6 +61,7 @@ import santa_gui_SNTMessageView
 
 func copyDetailsToClipboard(e: SNTStoredExecutionEvent?, customURL: String?) {
   var s = "Santa blocked \((e?.fileBundleName?.isEmpty == false) ? e!.fileBundleName! : "an application")"
+  s += "\nReason     : \(SNTBlockMessage.blockReason(for: e))"
   if let publisher = e?.publisherInfo {
     s += "\nPublisher  : \(publisher)"
   }
@@ -105,6 +108,13 @@ struct MoreDetailsView: View {
   var body: some View {
     HStack(spacing: 20.0) {
       VStack(spacing: 20.0) {
+        addLabel {
+          Text("Block Reason").bold().font(Font.system(size: 12.0))
+          Text(SNTBlockMessage.blockReason(for: e)).textSelection(.enabled)
+        }
+
+        Divider()
+
         addLabel {
           Text("Path").bold().font(Font.system(size: 12.0))
           Text(e?.filePath ?? "unknown").textSelection(.enabled)
@@ -169,8 +179,8 @@ struct MoreDetailsView: View {
             }
           }
           .buttonStyle(ScalingButtonStyle())
-          .keyboardShortcut(.escape, modifiers: .command)
-          .help("⌘ Esc")
+          .keyboardShortcut(.cancelAction)
+          .help("Esc")
         }
 
         Spacer()
@@ -243,6 +253,7 @@ struct SNTBinaryMessageWindowView: View {
   let customURL: NSString?
   let configState: SNTConfigState
   @StateObject var bundleProgress: SNTBundleProgress
+  let silenceable: Bool
   let uiStateCallback: ((TimeInterval) -> Void)?
   let replyCallback: ((Bool) -> Void)?
 
@@ -250,8 +261,17 @@ struct SNTBinaryMessageWindowView: View {
 
   @State public var preventFutureNotifications = false
   @State public var preventFutureNotificationPeriod: TimeInterval = NotificationSilencePeriods[0]
+  @State private var repliedToCallback = false
 
   let c = SNTConfigurator.configurator()
+
+  func callReplyCallback(_ response: Bool) {
+    guard !repliedToCallback else { return }
+    repliedToCallback = true
+    if let cb = replyCallback {
+      cb(response)
+    }
+  }
 
   func getDismissText() -> String? {
     if event?.needsBundleHash ?? false && !bundleProgress.isFinished {
@@ -266,7 +286,7 @@ struct SNTBinaryMessageWindowView: View {
     ) {
       SNTBinaryMessageEventView(e: event!, customURL: customURL)
 
-      if configState.enableNotificationSilences {
+      if configState.enableNotificationSilences && silenceable {
         SNTNotificationSilenceView(silence: $preventFutureNotifications, period: $preventFutureNotificationPeriod)
       }
 
@@ -290,8 +310,14 @@ struct SNTBinaryMessageWindowView: View {
       if event?.holdAndAsk ?? false {
         let (canAuthz, err) = CanAuthorizeWithTouchID()
         if !canAuthz {
-          if let errMsg = err {
-            Text(errMsg.localizedDescription).foregroundColor(.red)
+          Group {
+            if let errMsg = err {
+              Text(errMsg.localizedDescription).foregroundColor(.red)
+            }
+          }.task {
+            // If this is a holdAndAsk event but TouchID is not available,
+            // call the reply block immediately with false.
+            let _ = callReplyCallback(false)
           }
         }
       }
@@ -330,7 +356,8 @@ struct SNTBinaryMessageWindowView: View {
   }
 
   func shouldAddOpenButton() -> Bool {
-    return customURL?.length ?? 0 > 0
+    guard let customURL = customURL else { return false }
+    return customURL.length > 0 && customURL as String != "null"
   }
 
   func openButton() {
@@ -342,9 +369,7 @@ struct SNTBinaryMessageWindowView: View {
       }
     }
 
-    if let callback = replyCallback {
-      callback(false)
-    }
+    callReplyCallback(false)
 
     window?.close()
 
@@ -357,22 +382,15 @@ struct SNTBinaryMessageWindowView: View {
   // the "Open Event" button.
   func standAloneButton() {
     guard let e = self.event else {
-      if let cb = self.replyCallback {
-        cb(false)
+      DispatchQueue.main.async {
+        callReplyCallback(false)
       }
       return
     }
 
-    // Force unwrap the callback because it should always be set and is a
-    // programming error if it isn't.
-    //
-    // Note: this may prevent other replyBlocks from being run, but should only
-    // crash the GUI process meaning policy decisions will still be enforced.
-    let callback = self.replyCallback!;
-
     SNTAuthorizationHelper.authorizeExecution(for: e) { success in
-      callback(success)
       DispatchQueue.main.sync {
+        callReplyCallback(success)
         window?.close()
       }
     }
@@ -388,9 +406,7 @@ struct SNTBinaryMessageWindowView: View {
     }
 
     // Close the window after responding to the block.
-    if let callback = replyCallback {
-      callback(false)
-    }
+    callReplyCallback(false)
     window?.close()
   }
 }

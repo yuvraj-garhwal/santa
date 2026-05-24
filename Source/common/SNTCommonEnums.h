@@ -62,6 +62,10 @@ typedef NS_ENUM(NSInteger, SNTRuleType) {
   SNTRuleTypeSigningID = 2000,
   SNTRuleTypeCertificate = 3000,
   SNTRuleTypeTeamID = 4000,
+  // BundleID rules are keyed on "<TEAMID>:<CFBundleIdentifier>" (or
+  // "platform:<CFBundleIdentifier>" for Apple platform binaries). CFBundleIdentifier
+  // alone is attacker-controlled, so a TeamID prefix is required at insert time.
+  SNTRuleTypeBundleID = 5000,
 };
 
 typedef NS_ENUM(NSInteger, SNTRuleState) {
@@ -79,6 +83,8 @@ typedef NS_ENUM(NSInteger, SNTRuleState) {
 
   SNTRuleStateCEL = 9,
   SNTRuleStateCELv2 = 10,
+
+  SNTRuleStateSeatbelt = 11,
 };
 
 typedef NS_ENUM(NSInteger, SNTClientMode) {
@@ -102,6 +108,8 @@ typedef NS_ENUM(uint64_t, SNTEventState) {
   SNTEventStateBlockLongPath = 1ULL << 21,
   SNTEventStateBlockSigningID = 1ULL << 22,
   SNTEventStateBlockCDHash = 1ULL << 23,
+  SNTEventStateBlockCELFallback = 1ULL << 24,
+  SNTEventStateBlockBundleID = 1ULL << 25,
 
   // Bits 40-63 store allow decision types
   SNTEventStateAllowUnknown = 1ULL << 40,
@@ -118,6 +126,9 @@ typedef NS_ENUM(uint64_t, SNTEventState) {
   SNTEventStateAllowLocalSigningID = 1ULL << 51,
   SNTEventStateAllowCompilerSigningID = 1ULL << 52,
   SNTEventStateAllowCompilerCDHash = 1ULL << 53,
+  SNTEventStateAllowCELFallback = 1ULL << 54,
+  SNTEventStateAllowPlatform = 1ULL << 55,
+  SNTEventStateAllowBundleID = 1ULL << 56,
 
   // Block and Allow masks
   SNTEventStateBlock = 0xFFFFFFULL << 16,
@@ -170,12 +181,13 @@ typedef NS_ENUM(NSInteger, SNTMetricFormatType) {
   SNTMetricFormatTypeUnknown,
   SNTMetricFormatTypeRawJSON,
   SNTMetricFormatTypeMonarchJSON,
+  SNTMetricFormatTypeProto,
 };
 
 typedef NS_ENUM(NSInteger, SNTOverrideFileAccessAction) {
   SNTOverrideFileAccessActionNone,
   SNTOverrideFileAccessActionAuditOnly,
-  SNTOverrideFileAccessActionDiable,
+  SNTOverrideFileAccessActionDisable,
 };
 
 typedef NS_ENUM(NSInteger, SNTDeviceManagerStartupPreferences) {
@@ -184,6 +196,12 @@ typedef NS_ENUM(NSInteger, SNTDeviceManagerStartupPreferences) {
   SNTDeviceManagerStartupPreferencesForceUnmount,
   SNTDeviceManagerStartupPreferencesRemount,
   SNTDeviceManagerStartupPreferencesForceRemount,
+};
+
+typedef NS_ENUM(NSInteger, SNTRemovableMediaAction) {
+  SNTRemovableMediaActionAllow,
+  SNTRemovableMediaActionBlock,
+  SNTRemovableMediaActionRemount,
 };
 
 typedef NS_ENUM(NSInteger, SNTSyncType) {
@@ -226,7 +244,18 @@ enum class FileAccessPolicyDecision {
   kAllowedAuditOnly,
 };
 
-static const char *kSantaDPath =
+static const char* kSantaDPath =
     "/Applications/Santa.app/Contents/Library/SystemExtensions/"
     "com.northpolesec.santa.daemon.systemextension/Contents/MacOS/com.northpolesec.santa.daemon";
-static const char *kSantaAppPath = "/Applications/Santa.app";
+static const char* kSantaNetdPath =
+    "/Applications/Santa.app/Contents/Library/SystemExtensions/"
+    "com.northpolesec.santa.netd.systemextension/Contents/MacOS/com.northpolesec.santa.netd";
+static const char* kSantaAppPath = "/Applications/Santa.app";
+static const char* kSleighPath = "/Applications/Santa.app/Contents/MacOS/sleigh";
+static const char* kSantaAppBackupPath = "/Applications/Santa.app.previous";
+// /private/var is the canonical (realpath-resolved) form of /var on macOS. These
+// constants use the canonical form so the same string can be used both as a
+// filesystem-operation argument and as a comparison target for realpath(3) output.
+static const char* kSantaMigrationAppPath = "/private/var/db/santa/migration/Santa.app";
+static const char* kSantaStagingDir = "/private/var/db/santa/staging";
+static const char* kSantaStagingAppPath = "/private/var/db/santa/staging/Santa.app";

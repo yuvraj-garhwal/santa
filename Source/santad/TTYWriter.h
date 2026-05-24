@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -13,8 +13,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__SANTAD__TTYWRITER_H
-#define SANTA__SANTAD__TTYWRITER_H
+#ifndef SANTA_SANTAD_TTYWRITER_H
+#define SANTA_SANTAD_TTYWRITER_H
 
 #include <EndpointSecurity/EndpointSecurity.h>
 #import <Foundation/Foundation.h>
@@ -33,25 +33,28 @@ class TTYWriter {
   TTYWriter(dispatch_queue_t q, bool silent_tty_mode);
 
   // Moves can be safe, but not currently needed/implemented
-  TTYWriter(TTYWriter &&other) = delete;
-  TTYWriter &operator=(TTYWriter &&rhs) = delete;
+  TTYWriter(TTYWriter&& other) = delete;
+  TTYWriter& operator=(TTYWriter&& rhs) = delete;
 
   // No copies
-  TTYWriter(const TTYWriter &other) = delete;
-  TTYWriter &operator=(const TTYWriter &other) = delete;
+  TTYWriter(const TTYWriter& other) = delete;
+  TTYWriter& operator=(const TTYWriter& other) = delete;
 
-  static bool CanWrite(const es_process_t *proc);
+  static bool CanWrite(const es_process_t* proc);
 
-  void Write(const es_process_t *proc, NSString * (^messageCreator)(void));
-  void Write(const es_process_t *proc, NSString *msg);
+  void Write(const es_process_t* proc, NSString* (^messageCreator)(void));
+  void Write(const es_process_t* proc, NSString* msg);
+  void WriteWithoutSignal(const es_process_t* proc, NSString* msg);
 
   void EnableSilentTTYMode(bool silent_tty_mode);
 
  private:
+  void Write(const es_process_t* proc, bool send_signal, NSString* (^messageCreator)(void));
+
   dispatch_queue_t q_;
   std::atomic<bool> silent_tty_mode_;
 };
 
 }  // namespace santa
 
-#endif
+#endif  // SANTA_SANTAD_TTYWRITER_H

@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -13,8 +13,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__SANTAD__EVENTPROVIDERS_AUTHRESULTCACHE_H
-#define SANTA__SANTAD__EVENTPROVIDERS_AUTHRESULTCACHE_H
+#ifndef SANTA_SANTAD_EVENTPROVIDERS_AUTHRESULTCACHE_H
+#define SANTA_SANTAD_EVENTPROVIDERS_AUTHRESULTCACHE_H
 
 #include <EndpointSecurity/EndpointSecurity.h>
 #import <Foundation/Foundation.h>
@@ -26,10 +26,23 @@
 #import "Source/common/SNTMetricSet.h"
 #include "Source/common/SantaCache.h"
 #import "Source/common/SantaVnode.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EndpointSecurityAPI.h"
-#import "Source/santad/EventProviders/SNTEndpointSecurityClientBase.h"
+#include "Source/common/es/EndpointSecurityAPI.h"
+#import "Source/common/es/SNTEndpointSecurityClientBase.h"
+
+@class SNTCachedDecision;
 
 namespace santa {
+
+struct CachedAuthResult {
+  SNTAction action = SNTActionUnset;
+  uint64_t timestamp = 0;
+  SNTCachedDecision* cached_decision = nil;
+
+  // For equality purposes, only the SNTAction and timestamp are considered.
+  bool operator==(const CachedAuthResult& rhs) const {
+    return action == rhs.action && timestamp == rhs.timestamp;
+  }
+};
 
 enum class FlushCacheMode {
   kNonRootOnly,
@@ -45,6 +58,7 @@ enum class FlushCacheReason {
   kFilesystemUnmounted,
   kEntitlementsPrefixFilterChanged,
   kEntitlementsTeamIDFilterChanged,
+  kCELFallbackRulesChanged,
 };
 
 class AuthResultCache {
@@ -55,37 +69,38 @@ class AuthResultCache {
   // timely manner. But the value should be high enough to allow the cache to be
   // effective in the event the binary is executed in rapid succession.
   static std::unique_ptr<AuthResultCache> Create(std::shared_ptr<santa::EndpointSecurityAPI> esapi,
-                                                 SNTMetricSet *metric_set,
+                                                 SNTMetricSet* metric_set,
                                                  uint64_t cache_deny_time_ms = 1500);
 
-  AuthResultCache(std::shared_ptr<santa::EndpointSecurityAPI> esapi, SNTMetricCounter *flush_count,
+  AuthResultCache(std::shared_ptr<santa::EndpointSecurityAPI> esapi, SNTMetricCounter* flush_count,
                   uint64_t cache_deny_time_ms = 1500);
   virtual ~AuthResultCache();
 
-  AuthResultCache(AuthResultCache &&other) = delete;
-  AuthResultCache &operator=(AuthResultCache &&rhs) = delete;
-  AuthResultCache(const AuthResultCache &other) = delete;
-  AuthResultCache &operator=(const AuthResultCache &other) = delete;
+  AuthResultCache(AuthResultCache&& other) = delete;
+  AuthResultCache& operator=(AuthResultCache&& rhs) = delete;
+  AuthResultCache(const AuthResultCache& other) = delete;
+  AuthResultCache& operator=(const AuthResultCache& other) = delete;
 
-  virtual bool AddToCache(const es_file_t *es_file, SNTAction decision);
-  virtual void RemoveFromCache(const es_file_t *es_file);
-  virtual SNTAction CheckCache(const es_file_t *es_file);
-  virtual SNTAction CheckCache(SantaVnode vnode_id);
+  virtual bool AddToCache(const es_file_t* es_file, SNTAction decision,
+                          SNTCachedDecision* cd = nil);
+  virtual void RemoveFromCache(const es_file_t* es_file);
+  virtual CachedAuthResult CheckCache(const es_file_t* es_file);
+  virtual CachedAuthResult CheckCache(SantaVnode vnode_id);
 
   virtual void FlushCache(FlushCacheMode mode, FlushCacheReason reason);
 
-  virtual NSArray<NSNumber *> *CacheCounts();
+  virtual NSArray<NSNumber*>* CacheCounts();
 
   virtual void SetESClient(id<SNTEndpointSecurityClientBase> client);
 
  private:
-  virtual SantaCache<SantaVnode, uint64_t> *CacheForVnodeID(SantaVnode vnode_id);
+  virtual SantaCache<SantaVnode, CachedAuthResult>* CacheForVnodeID(SantaVnode vnode_id);
 
-  SantaCache<SantaVnode, uint64_t> *root_cache_;
-  SantaCache<SantaVnode, uint64_t> *nonroot_cache_;
+  SantaCache<SantaVnode, CachedAuthResult>* root_cache_;
+  SantaCache<SantaVnode, CachedAuthResult>* nonroot_cache_;
 
   std::shared_ptr<santa::EndpointSecurityAPI> esapi_;
-  SNTMetricCounter *flush_count_;
+  SNTMetricCounter* flush_count_;
   uint64_t root_devno_;
   uint64_t cache_deny_time_ns_;
   dispatch_queue_t q_;
@@ -94,4 +109,4 @@ class AuthResultCache {
 
 }  // namespace santa
 
-#endif
+#endif  // SANTA_SANTAD_EVENTPROVIDERS_AUTHRESULTCACHE_H

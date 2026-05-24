@@ -1,10 +1,11 @@
 /// Copyright 2024 Google LLC
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -21,18 +22,19 @@
 typedef BOOL (^StateFileAccessAuthorizer)(void);
 
 @interface SNTConfigurator (Testing)
-- (instancetype)initWithSyncStateFile:(NSString *)syncStateFilePath
-                            stateFile:(NSString *)stateFilePath
-                         oldStateFile:(NSString *)oldStateFilePath
+- (instancetype)initWithSyncStateFile:(NSString*)syncStateFilePath
+                            stateFile:(NSString*)stateFilePath
+                         oldStateFile:(NSString*)oldStateFilePath
             syncStateAccessAuthorizer:(StateFileAccessAuthorizer)syncStateAccessAuthorizer
                 stateAccessAuthorizer:(StateFileAccessAuthorizer)stateAccessAuthorizer;
 
-@property NSDictionary *syncState;
+@property NSMutableDictionary* configState;
+@property NSMutableDictionary* syncState;
 @end
 
 @interface SNTConfiguratorTest : XCTestCase
-@property NSFileManager *fileMgr;
-@property NSString *testDir;
+@property NSFileManager* fileMgr;
+@property NSString* testDir;
 @end
 
 @implementation SNTConfiguratorTest
@@ -52,14 +54,14 @@ typedef BOOL (^StateFileAccessAuthorizer)(void);
   XCTAssertTrue([self.fileMgr removeItemAtPath:self.testDir error:nil]);
 }
 
-- (void)runMigrationTestsWithSyncState:(NSDictionary *)syncStatePlist
-                              verifier:(void (^)(SNTConfigurator *))verifierBlock {
-  NSString *syncStatePlistPath =
+- (void)runMigrationTestsWithSyncState:(NSDictionary*)syncStatePlist
+                              verifier:(void (^)(SNTConfigurator*))verifierBlock {
+  NSString* syncStatePlistPath =
       [NSString stringWithFormat:@"%@/test-sync-state.plist", self.testDir];
 
   XCTAssertTrue([syncStatePlist writeToFile:syncStatePlistPath atomically:YES]);
 
-  SNTConfigurator *cfg = [[SNTConfigurator alloc] initWithSyncStateFile:syncStatePlistPath
+  SNTConfigurator* cfg = [[SNTConfigurator alloc] initWithSyncStateFile:syncStatePlistPath
       stateFile:@"/does/not/need/to/exist"
       oldStateFile:@"/does/not/need/to/exist"
       syncStateAccessAuthorizer:^{
@@ -78,7 +80,7 @@ typedef BOOL (^StateFileAccessAuthorizer)(void);
 - (void)testInitMigratesSyncStateKeys {
   // SyncCleanRequired = YES
   [self runMigrationTestsWithSyncState:@{@"SyncCleanRequired" : [NSNumber numberWithBool:YES]}
-                              verifier:^(SNTConfigurator *cfg) {
+                              verifier:^(SNTConfigurator* cfg) {
                                 XCTAssertEqual(cfg.syncState.count, 1);
                                 XCTAssertNil(cfg.syncState[@"SyncCleanRequired"]);
                                 XCTAssertNotNil(cfg.syncState[@"SyncTypeRequired"]);
@@ -89,7 +91,7 @@ typedef BOOL (^StateFileAccessAuthorizer)(void);
 
   // SyncCleanRequired = NO
   [self runMigrationTestsWithSyncState:@{@"SyncCleanRequired" : [NSNumber numberWithBool:NO]}
-                              verifier:^(SNTConfigurator *cfg) {
+                              verifier:^(SNTConfigurator* cfg) {
                                 XCTAssertEqual(cfg.syncState.count, 1);
                                 XCTAssertNil(cfg.syncState[@"SyncCleanRequired"]);
                                 XCTAssertNotNil(cfg.syncState[@"SyncTypeRequired"]);
@@ -100,11 +102,355 @@ typedef BOOL (^StateFileAccessAuthorizer)(void);
 
   // Empty state
   [self runMigrationTestsWithSyncState:@{}
-                              verifier:^(SNTConfigurator *cfg) {
+                              verifier:^(SNTConfigurator* cfg) {
                                 XCTAssertEqual(cfg.syncState.count, 0);
                                 XCTAssertNil(cfg.syncState[@"SyncCleanRequired"]);
                                 XCTAssertNil(cfg.syncState[@"SyncTypeRequired"]);
                               }];
+}
+
+- (void)testInitMigratesRemovableMediaSyncStateKeys {
+  // BlockUSBMount=YES + RemountUSBMode → RemovableMediaAction="Remount" + flags
+  [self runMigrationTestsWithSyncState:@{
+    @"BlockUSBMount" : @YES,
+    @"RemountUSBMode" : @[ @"rdonly", @"noexec" ],
+  }
+                              verifier:^(SNTConfigurator* cfg) {
+                                XCTAssertNil(cfg.syncState[@"BlockUSBMount"]);
+                                XCTAssertNil(cfg.syncState[@"RemountUSBMode"]);
+                                XCTAssertEqualObjects(cfg.syncState[@"RemovableMediaAction"],
+                                                      @"Remount");
+                                XCTAssertEqualObjects(cfg.syncState[@"RemovableMediaRemountFlags"],
+                                                      (@[ @"rdonly", @"noexec" ]));
+                              }];
+
+  // BlockUSBMount=YES + no RemountUSBMode → RemovableMediaAction="Block"
+  [self runMigrationTestsWithSyncState:@{@"BlockUSBMount" : @YES}
+                              verifier:^(SNTConfigurator* cfg) {
+                                XCTAssertNil(cfg.syncState[@"BlockUSBMount"]);
+                                XCTAssertEqualObjects(cfg.syncState[@"RemovableMediaAction"],
+                                                      @"Block");
+                                XCTAssertNil(cfg.syncState[@"RemovableMediaRemountFlags"]);
+                              }];
+
+  // BlockUSBMount=NO → RemovableMediaAction="Allow"
+  [self runMigrationTestsWithSyncState:@{@"BlockUSBMount" : @NO}
+                              verifier:^(SNTConfigurator* cfg) {
+                                XCTAssertNil(cfg.syncState[@"BlockUSBMount"]);
+                                XCTAssertEqualObjects(cfg.syncState[@"RemovableMediaAction"],
+                                                      @"Allow");
+                                XCTAssertNil(cfg.syncState[@"RemovableMediaRemountFlags"]);
+                              }];
+
+  // BlockUSBMount + RemovableMediaAction already set → does NOT overwrite
+  [self runMigrationTestsWithSyncState:@{
+    @"BlockUSBMount" : @YES,
+    @"RemountUSBMode" : @[ @"rdonly" ],
+    @"RemovableMediaAction" : @"Allow",
+  }
+                              verifier:^(SNTConfigurator* cfg) {
+                                XCTAssertNil(cfg.syncState[@"BlockUSBMount"]);
+                                XCTAssertNil(cfg.syncState[@"RemountUSBMode"]);
+                                // Existing value preserved, not overwritten
+                                XCTAssertEqualObjects(cfg.syncState[@"RemovableMediaAction"],
+                                                      @"Allow");
+                                XCTAssertNil(cfg.syncState[@"RemovableMediaRemountFlags"]);
+                              }];
+
+  // No BlockUSBMount → no migration
+  [self runMigrationTestsWithSyncState:@{}
+                              verifier:^(SNTConfigurator* cfg) {
+                                XCTAssertNil(cfg.syncState[@"RemovableMediaAction"]);
+                                XCTAssertNil(cfg.syncState[@"RemovableMediaRemountFlags"]);
+                              }];
+}
+
+- (void)testSyncBaseURLRejectsNonLocalhostHTTP {
+  SNTConfigurator* sut = [[SNTConfigurator alloc] init];
+
+  // HTTPS is always allowed.
+  sut.configState[@"SyncBaseURL"] = @"https://example.com/api";
+  XCTAssertNotNil(sut.syncBaseURL);
+  XCTAssertEqualObjects(sut.syncBaseURL.host, @"example.com");
+
+  // HTTP to localhost is allowed.
+  sut.configState[@"SyncBaseURL"] = @"http://localhost:8080/api";
+  XCTAssertNotNil(sut.syncBaseURL);
+  XCTAssertEqualObjects(sut.syncBaseURL.host, @"localhost");
+
+  // HTTP to 127.0.0.1 is allowed.
+  sut.configState[@"SyncBaseURL"] = @"http://127.0.0.1:8080/api";
+  XCTAssertNotNil(sut.syncBaseURL);
+  XCTAssertEqualObjects(sut.syncBaseURL.host, @"127.0.0.1");
+
+  // HTTP to ::1 is allowed.
+  sut.configState[@"SyncBaseURL"] = @"http://[::1]:8080/api";
+  XCTAssertNotNil(sut.syncBaseURL);
+  XCTAssertEqualObjects(sut.syncBaseURL.host, @"::1");
+
+  // HTTP to a non-localhost host is rejected.
+  sut.configState[@"SyncBaseURL"] = @"http://example.com/api";
+  XCTAssertNil(sut.syncBaseURL);
+
+  sut.configState[@"SyncBaseURL"] = @"http://10.0.0.1/api";
+  XCTAssertNil(sut.syncBaseURL);
+
+  // Empty and missing values return nil.
+  sut.configState[@"SyncBaseURL"] = @"";
+  XCTAssertNil(sut.syncBaseURL);
+
+  sut.configState[@"SyncBaseURL"] = nil;
+  XCTAssertNil(sut.syncBaseURL);
+}
+
+- (void)testSyncBaseURLConfigured {
+  SNTConfigurator* sut = [[SNTConfigurator alloc] init];
+
+  // A value is configured, even if syncBaseURL rejects it.
+  sut.configState[@"SyncBaseURL"] = @"http://example.com/api";
+  XCTAssertNil(sut.syncBaseURL);
+  XCTAssertTrue(sut.syncBaseURLConfigured);
+
+  // A valid value is also reported as configured.
+  sut.configState[@"SyncBaseURL"] = @"https://example.com/api";
+  XCTAssertTrue(sut.syncBaseURLConfigured);
+
+  // Empty and missing values are not configured.
+  sut.configState[@"SyncBaseURL"] = @"";
+  XCTAssertFalse(sut.syncBaseURLConfigured);
+
+  sut.configState[@"SyncBaseURL"] = nil;
+  XCTAssertFalse(sut.syncBaseURLConfigured);
+}
+
+- (void)testTelemetryFilterExpressions {
+  SNTConfigurator* sut = [[SNTConfigurator alloc] init];
+
+  {
+    // No keys set, returns nil
+    sut.configState[@"TelemetryFilterExpressions"] = nil;
+    sut.syncState[@"TelemetryFilterExpressions"] = nil;
+    XCTAssertNil(sut.telemetryFilterExpressions);
+  }
+  {
+    // MDM config only, returns 1 valid expression
+    sut.configState[@"TelemetryFilterExpressions"] = @[ @"true" ];
+    sut.syncState[@"TelemetryFilterExpressions"] = nil;
+    XCTAssertNotNil(sut.telemetryFilterExpressions);
+    XCTAssertEqual(sut.telemetryFilterExpressions.count, 1);
+  }
+  {
+    // Sync config only, returns 1 valid expression
+    sut.configState[@"TelemetryFilterExpressions"] = nil;
+    sut.syncState[@"TelemetryFilterExpressions"] = @[ @"true" ];
+    XCTAssertNotNil(sut.telemetryFilterExpressions);
+    XCTAssertEqual(sut.telemetryFilterExpressions.count, 1);
+  }
+  {
+    // MDM & Sync config present, returns merged set, MDM config first
+    sut.configState[@"TelemetryFilterExpressions"] = @[ @"true" ];
+    sut.syncState[@"TelemetryFilterExpressions"] = @[ @"false" ];
+    XCTAssertNotNil(sut.telemetryFilterExpressions);
+    XCTAssertEqual(sut.telemetryFilterExpressions.count, 2);
+    XCTAssertEqualObjects(sut.telemetryFilterExpressions[0], @"true");
+    XCTAssertEqualObjects(sut.telemetryFilterExpressions[1], @"false");
+  }
+  {
+    // Config with non-array is rejected
+    sut.configState[@"TelemetryFilterExpressions"] = @"true";
+    sut.syncState[@"TelemetryFilterExpressions"] = nil;
+    XCTAssertNil(sut.telemetryFilterExpressions);
+  }
+  {
+    // Config with array of non-strings is rejected
+    sut.configState[@"TelemetryFilterExpressions"] = @[ @YES ];
+    sut.syncState[@"TelemetryFilterExpressions"] = nil;
+    XCTAssertNil(sut.telemetryFilterExpressions);
+  }
+}
+
+- (void)testAllowDelegatedSignalsDefault {
+  SNTConfigurator* sut = [[SNTConfigurator alloc] init];
+  // Default must be NO
+  XCTAssertFalse(sut.allowDelegatedSignals);
+}
+
+- (void)testAllowDelegatedSignalsOverride {
+  SNTConfigurator* sut = [[SNTConfigurator alloc] init];
+
+  sut.configState[@"AllowDelegatedSignals"] = @YES;
+  XCTAssertTrue(sut.allowDelegatedSignals);
+
+  sut.configState[@"AllowDelegatedSignals"] = @NO;
+  XCTAssertFalse(sut.allowDelegatedSignals);
+}
+
+#pragma mark - performSyncStateBatch: and clearSyncState tests
+
+- (SNTConfigurator*)configuratorWithEmptySyncStateAtPath:(NSString*)plistPath {
+  return [[SNTConfigurator alloc] initWithSyncStateFile:plistPath
+      stateFile:@"/does/not/need/to/exist"
+      oldStateFile:@"/does/not/need/to/exist"
+      syncStateAccessAuthorizer:^{
+        return YES;
+      }
+      stateAccessAuthorizer:^BOOL {
+        return NO;
+      }];
+}
+
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary*)change
+                       context:(void*)context {
+  if (context != NULL) {
+    NSUInteger* count = (NSUInteger*)context;
+    (*count)++;
+  }
+}
+
+- (void)testPerformSyncStateBatchCommitsAsSingleKVOFire {
+  NSString* plistPath = [NSString stringWithFormat:@"%@/batch-kvo.plist", self.testDir];
+  SNTConfigurator* cfg = [self configuratorWithEmptySyncStateAtPath:plistPath];
+
+  __block NSUInteger kvoCount = 0;
+  [cfg addObserver:self
+        forKeyPath:@"syncState"
+           options:NSKeyValueObservingOptionNew
+           context:&kvoCount];
+
+  BOOL committed = [cfg performSyncStateBatch:^{
+    [cfg setSyncServerClientMode:SNTClientModeLockdown];
+    [cfg setEnableBundles:YES];
+    [cfg setEnableTransitiveRules:YES];
+  }];
+
+  [cfg removeObserver:self forKeyPath:@"syncState" context:&kvoCount];
+
+  XCTAssertTrue(committed, @"A successful batch must report committed=YES");
+  XCTAssertEqual(kvoCount, (NSUInteger)1,
+                 @"Expected exactly one KVO fire on syncState across the batch; got %lu",
+                 (unsigned long)kvoCount);
+  XCTAssertEqual(cfg.clientMode, SNTClientModeLockdown);
+  XCTAssertTrue(cfg.enableBundles);
+  XCTAssertTrue(cfg.enableTransitiveRules);
+
+  XCTAssertTrue([self.fileMgr removeItemAtPath:plistPath error:nil]);
+}
+
+- (void)testPerformSyncStateBatchReturnsNoWhenDiskWriteFails {
+  // Pointing the configurator at an unwritable path forces saveSyncStateToDisk
+  // to fail. The in-memory commit still happens (KVO still fires) but the
+  // BOOL return signals that durability was not achieved.
+  NSString* plistPath = @"/this/directory/definitely/does/not/exist/batch.plist";
+  SNTConfigurator* cfg = [self configuratorWithEmptySyncStateAtPath:plistPath];
+
+  __block NSUInteger kvoCount = 0;
+  [cfg addObserver:self
+        forKeyPath:@"syncState"
+           options:NSKeyValueObservingOptionNew
+           context:&kvoCount];
+
+  BOOL committed = [cfg performSyncStateBatch:^{
+    [cfg setSyncServerClientMode:SNTClientModeLockdown];
+  }];
+
+  [cfg removeObserver:self forKeyPath:@"syncState" context:&kvoCount];
+
+  XCTAssertFalse(committed, @"Batch must report committed=NO when the disk write fails");
+  XCTAssertEqual(kvoCount, (NSUInteger)1,
+                 @"In-memory state still commits before the disk write is attempted");
+  XCTAssertEqual(cfg.clientMode, SNTClientModeLockdown);
+}
+
+- (void)testPerformSyncStateBatchWithClearAndWritesPersistsOnlyPostClearWrites {
+  NSString* plistPath = [NSString stringWithFormat:@"%@/batch-clear.plist", self.testDir];
+  SNTConfigurator* cfg = [self configuratorWithEmptySyncStateAtPath:plistPath];
+
+  // Pre-populate stale state via the one-shot path.
+  [cfg setSyncServerClientMode:SNTClientModeLockdown];
+  [cfg setEnableBundles:YES];
+  XCTAssertEqual(cfg.clientMode, SNTClientModeLockdown);
+  XCTAssertTrue(cfg.enableBundles);
+
+  // Inside the batch: clear, then write only one new key.
+  [cfg performSyncStateBatch:^{
+    [cfg clearSyncState];
+    [cfg setSyncServerClientMode:SNTClientModeMonitor];
+  }];
+
+  // ClientMode set to the new value; EnableBundles was cleared and not rewritten.
+  XCTAssertEqual(cfg.clientMode, SNTClientModeMonitor);
+  XCTAssertFalse(cfg.enableBundles, @"EnableBundles should be cleared (default NO) after batch");
+
+  // On disk: matches in-memory state, no stale keys.
+  NSDictionary* onDisk = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+  XCTAssertEqualObjects(onDisk[@"ClientMode"], @(SNTClientModeMonitor));
+  XCTAssertNil(onDisk[@"EnableBundles"], @"Stale EnableBundles key should be absent from disk");
+
+  XCTAssertTrue([self.fileMgr removeItemAtPath:plistPath error:nil]);
+}
+
+- (void)testClearSyncStateRemovesDiskFileWhenOutsideBatch {
+  NSString* plistPath = [NSString stringWithFormat:@"%@/clear-remove.plist", self.testDir];
+  SNTConfigurator* cfg = [self configuratorWithEmptySyncStateAtPath:plistPath];
+
+  // Force a disk write so the file exists.
+  [cfg setSyncServerClientMode:SNTClientModeLockdown];
+  XCTAssertTrue([self.fileMgr fileExistsAtPath:plistPath]);
+
+  [cfg clearSyncState];
+
+  XCTAssertFalse([self.fileMgr fileExistsAtPath:plistPath],
+                 @"clearSyncState must remove sync-state.plist from disk");
+  XCTAssertEqual(cfg.syncState.count, (NSUInteger)0);
+}
+
+- (void)testClearSyncStateIsIdempotentOnMissingFile {
+  NSString* plistPath = [NSString stringWithFormat:@"%@/clear-missing.plist", self.testDir];
+  SNTConfigurator* cfg = [self configuratorWithEmptySyncStateAtPath:plistPath];
+
+  XCTAssertFalse([self.fileMgr fileExistsAtPath:plistPath]);
+
+  // Should be a no-op, no exception, no error.
+  XCTAssertNoThrow([cfg clearSyncState]);
+  XCTAssertFalse([self.fileMgr fileExistsAtPath:plistPath]);
+
+  // A second call is also a no-op.
+  XCTAssertNoThrow([cfg clearSyncState]);
+}
+
+- (void)testClearSyncStateBypassesSyncStateAccessAuthorizer {
+  // The production authorizer requires `syncBaseURL != nil`, but the
+  // SNTSyncdQueue caller invokes clearSyncState precisely when SyncBaseURL
+  // went to nil. Gating cleanup on the authorizer would make this caller a
+  // no-op. Lock the bypass in with a configurator whose authorizer always
+  // denies — clearSyncState must still drop in-memory state and the plist.
+  NSString* plistPath = [NSString stringWithFormat:@"%@/clear-authdenied.plist", self.testDir];
+
+  // Force a state file to exist on disk using a permissive configurator.
+  SNTConfigurator* writer = [self configuratorWithEmptySyncStateAtPath:plistPath];
+  [writer setSyncServerClientMode:SNTClientModeLockdown];
+  XCTAssertTrue([self.fileMgr fileExistsAtPath:plistPath]);
+
+  // Now construct a new configurator over the same path with a denying
+  // authorizer and verify clearSyncState still cleans up.
+  SNTConfigurator* cfg = [[SNTConfigurator alloc] initWithSyncStateFile:plistPath
+      stateFile:@"/does/not/need/to/exist"
+      oldStateFile:@"/does/not/need/to/exist"
+      syncStateAccessAuthorizer:^BOOL {
+        return NO;
+      }
+      stateAccessAuthorizer:^BOOL {
+        return NO;
+      }];
+
+  [cfg clearSyncState];
+
+  XCTAssertEqual(cfg.syncState.count, (NSUInteger)0,
+                 @"clearSyncState must reset in-memory state even when authorizer denies");
+  XCTAssertFalse([self.fileMgr fileExistsAtPath:plistPath],
+                 @"clearSyncState must remove the plist even when authorizer denies");
 }
 
 @end

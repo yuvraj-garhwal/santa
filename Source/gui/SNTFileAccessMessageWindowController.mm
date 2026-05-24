@@ -1,11 +1,11 @@
 /// Copyright 2023 Google LLC
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -22,20 +22,20 @@
 #import "Source/common/SNTStoredFileAccessEvent.h"
 
 @interface SNTFileAccessMessageWindowController ()
-@property NSString *customMessage;
-@property NSString *customURL;
-@property NSString *customText;
-@property SNTConfigState *configState;
-@property SNTStoredFileAccessEvent *event;
+@property NSString* customMessage;
+@property NSString* customURL;
+@property NSString* customText;
+@property SNTConfigState* configState;
+@property SNTStoredFileAccessEvent* event;
 @end
 
 @implementation SNTFileAccessMessageWindowController
 
-- (instancetype)initWithEvent:(SNTStoredFileAccessEvent *)event
-                customMessage:(nullable NSString *)message
-                    customURL:(nullable NSString *)url
-                   customText:(nullable NSString *)text
-                  configState:(nullable SNTConfigState *)configState {
+- (instancetype)initWithEvent:(SNTStoredFileAccessEvent*)event
+                customMessage:(nullable NSString*)message
+                    customURL:(nullable NSString*)url
+                   customText:(nullable NSString*)text
+                  configState:(nullable SNTConfigState*)configState {
   self = [super init];
   if (self) {
     _event = event;
@@ -61,6 +61,7 @@
              customURL:self.customURL
             customText:self.customText
            configState:self.configState
+           silenceable:([self messageHash] != nil)
        uiStateCallback:^(NSTimeInterval preventNotificationsPeriod) {
          self.silenceFutureNotificationsPeriod = preventNotificationsPeriod;
        }];
@@ -70,13 +71,19 @@
   [super showWindow:sender];
 }
 
-- (NSString *)messageHash {
+- (NSString*)messageHash {
   // The hash for display de-duplication/silencing purposes is a combination of:
   // 1. The current file access rule version
   // 2. The name of the rule that was violated
   // 3. The path of the process
-  return [NSString stringWithFormat:@"%@|%@|%@", self.event.ruleVersion, self.event.ruleName,
-                                    self.event.process.filePath];
+  //
+  // If any component is missing, return nil so unidentified events don't all
+  // collapse onto a single shared silence key like "faa:(null)|(null)|...".
+  NSString* ruleVersion = self.event.ruleVersion;
+  NSString* ruleName = self.event.ruleName;
+  NSString* filePath = self.event.process.filePath;
+  if (!ruleVersion.length || !ruleName.length || !filePath.length) return nil;
+  return [NSString stringWithFormat:@"faa:%@|%@|%@", ruleVersion, ruleName, filePath];
 }
 
 @end

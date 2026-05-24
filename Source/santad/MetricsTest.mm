@@ -27,10 +27,8 @@
 
 #include "Source/common/Platform.h"
 #import "Source/common/SNTCommonEnums.h"
-#include "Source/common/SNTMetricSet.h"
+#import "Source/common/SNTMetricSet.h"
 #include "Source/common/TestUtils.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
 
 using santa::EventCountTuple;
 using santa::EventDisposition;
@@ -41,11 +39,11 @@ using santa::Processor;
 
 namespace santa {
 
-extern NSString *const ProcessorToString(Processor processor);
-extern NSString *const EventTypeToString(es_event_type_t eventType);
-extern NSString *const EventDispositionToString(EventDisposition d);
-extern NSString *const FileAccessMetricStatusToString(FileAccessMetricStatus status);
-extern NSString *const FileAccessPolicyDecisionToString(FileAccessPolicyDecision decision);
+extern NSString* const ProcessorToString(Processor processor);
+extern NSString* const EventTypeToString(es_event_type_t eventType);
+extern NSString* const EventDispositionToString(EventDisposition d);
+extern NSString* const FileAccessMetricStatusToString(FileAccessMetricStatus status);
+extern NSString* const FileAccessPolicyDecisionToString(FileAccessPolicyDecision decision);
 
 class MetricsPeer : public Metrics {
  public:
@@ -59,12 +57,19 @@ class MetricsPeer : public Metrics {
   using Metrics::drop_cache_;
   using Metrics::event_counts_cache_;
   using Metrics::event_times_cache_;
+  using Metrics::events_q_;
   using Metrics::faa_event_counts_cache_;
   using Metrics::interval_;
   using Metrics::rate_limit_counts_cache_;
   using Metrics::running_;
 
   using Metrics::SequenceStats;
+
+  // Drain the events queue to ensure all async blocks have completed
+  void DrainEventQueue() {
+    dispatch_sync(events_q_, ^{
+                  });
+  }
 };
 
 }  // namespace santa
@@ -74,12 +79,11 @@ using santa::EventTypeToString;
 using santa::FileAccessMetricStatus;
 using santa::FileAccessMetricStatusToString;
 using santa::FileAccessPolicyDecisionToString;
-using santa::Message;
 using santa::Metrics;
 using santa::MetricsPeer;
 using santa::ProcessorToString;
 
-std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^block)(Metrics *)) {
+std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^block)(Metrics*)) {
   dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
   return std::make_shared<MetricsPeer>(q, timer, 100, nil, nil, nil, nil, nil, nil, block);
 }
@@ -98,7 +102,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testStartStop {
-  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics *) {
+  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics*) {
     dispatch_semaphore_signal(self.sema);
   });
 
@@ -132,7 +136,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testSetInterval {
-  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics *){
+  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics*){
                                                                 });
 
   XCTAssertEqual(100, metrics->interval_);
@@ -142,7 +146,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testProcessorToString {
-  std::map<Processor, NSString *> processorToString = {
+  std::map<Processor, NSString*> processorToString = {
       {Processor::kAuthorizer, @"Authorizer"},
       {Processor::kDeviceManager, @"DeviceManager"},
       {Processor::kRecorder, @"Recorder"},
@@ -151,7 +155,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
       {Processor::kProcessFileAccessAuthorizer, @"ProcessFileAccessAuthorizer"},
   };
 
-  for (const auto &kv : processorToString) {
+  for (const auto& kv : processorToString) {
     XCTAssertEqualObjects(ProcessorToString(kv.first), kv.second);
   }
 
@@ -159,7 +163,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testEventTypeToString {
-  std::map<es_event_type_t, NSString *> eventTypeToString = {
+  std::map<es_event_type_t, NSString*> eventTypeToString = {
       {ES_EVENT_TYPE_AUTH_CLONE, @"AuthClone"},
       {ES_EVENT_TYPE_AUTH_COPYFILE, @"AuthCopyfile"},
       {ES_EVENT_TYPE_AUTH_CREATE, @"AuthCreate"},
@@ -210,7 +214,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
       {ES_EVENT_TYPE_LAST, @"Global"},
   };
 
-  for (const auto &kv : eventTypeToString) {
+  for (const auto& kv : eventTypeToString) {
     XCTAssertEqualObjects(EventTypeToString(kv.first), kv.second);
   }
 
@@ -218,12 +222,12 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testEventDispositionToString {
-  std::map<EventDisposition, NSString *> dispositionToString = {
+  std::map<EventDisposition, NSString*> dispositionToString = {
       {EventDisposition::kDropped, @"Dropped"},
       {EventDisposition::kProcessed, @"Processed"},
   };
 
-  for (const auto &kv : dispositionToString) {
+  for (const auto& kv : dispositionToString) {
     XCTAssertEqualObjects(EventDispositionToString(kv.first), kv.second);
   }
 
@@ -231,12 +235,12 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testFileAccessMetricStatusToString {
-  std::map<FileAccessMetricStatus, NSString *> statusToString = {
+  std::map<FileAccessMetricStatus, NSString*> statusToString = {
       {FileAccessMetricStatus::kOK, @"OK"},
       {FileAccessMetricStatus::kBlockedUser, @"BLOCKED_USER"},
   };
 
-  for (const auto &kv : statusToString) {
+  for (const auto& kv : statusToString) {
     XCTAssertEqualObjects(FileAccessMetricStatusToString(kv.first), kv.second);
   }
 
@@ -244,13 +248,13 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testFileAccessPolicyDecisionToString {
-  std::map<FileAccessPolicyDecision, NSString *> decisionToString = {
+  std::map<FileAccessPolicyDecision, NSString*> decisionToString = {
       {FileAccessPolicyDecision::kDenied, @"Denied"},
       {FileAccessPolicyDecision::kDeniedInvalidSignature, @"Denied"},
       {FileAccessPolicyDecision::kDeniedInvalidSignature, @"Denied"},
   };
 
-  for (const auto &kv : decisionToString) {
+  for (const auto& kv : decisionToString) {
     XCTAssertEqualObjects(FileAccessPolicyDecisionToString(kv.first), kv.second);
   }
 
@@ -260,40 +264,36 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
       FileAccessPolicyDecision::kAllowedReadAccess,
       (FileAccessPolicyDecision)12345,
   };
-  for (const auto &v : decisionToStringThrows) {
+  for (const auto& v : decisionToStringThrows) {
     XCTAssertThrows(FileAccessPolicyDecisionToString(v));
   }
 }
 
 - (void)testSetEventMetrics {
   int64_t nanos = 1234;
-  es_message_t esExecMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, NULL);
-  es_message_t esOpenMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, NULL);
 
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  mockESApi->SetExpectationsRetainReleaseMessage();
-
-  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics *){
+  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics*){
                                                                 });
 
   // Initial maps are empty
   XCTAssertEqual(metrics->event_counts_cache_.size(), 0);
   XCTAssertEqual(metrics->event_times_cache_.size(), 0);
 
-  {
-    Message execMsg(mockESApi, &esExecMsg);
-    Message openMsg(mockESApi, &esOpenMsg);
-    metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos, execMsg);
+  metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos,
+                           ES_EVENT_TYPE_AUTH_EXEC);
+  metrics->DrainEventQueue();
 
-    // Check sizes after setting metrics once
-    XCTAssertEqual(metrics->event_counts_cache_.size(), 1);
-    XCTAssertEqual(metrics->event_times_cache_.size(), 1);
+  // Check sizes after setting metrics once
+  XCTAssertEqual(metrics->event_counts_cache_.size(), 1);
+  XCTAssertEqual(metrics->event_times_cache_.size(), 1);
 
-    metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos, execMsg);
+  metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos,
+                           ES_EVENT_TYPE_AUTH_EXEC);
 
-    metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos * 2,
-                             openMsg);
-  }
+  metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos * 2,
+                           ES_EVENT_TYPE_AUTH_OPEN);
+
+  metrics->DrainEventQueue();
 
   // Re-check expected counts. One was an update, so should only be 2 items
   XCTAssertEqual(metrics->event_counts_cache_.size(), 2);
@@ -314,7 +314,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testAddRateLimitingMetrics {
-  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics *){
+  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics*){
                                                                 });
 
   // Initial count is zero
@@ -333,7 +333,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testSetFileAccessEventMetrics {
-  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics *){
+  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics*){
                                                                 });
 
   // Initial map is empty
@@ -341,6 +341,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 
   metrics->SetFileAccessEventMetrics("v1.0", "rule_abc", FileAccessMetricStatus::kOK,
                                      ES_EVENT_TYPE_AUTH_OPEN, FileAccessPolicyDecision::kDenied);
+  metrics->DrainEventQueue();
 
   // Check sizes after setting metrics once
   XCTAssertEqual(metrics->faa_event_counts_cache_.size(), 1);
@@ -352,6 +353,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
   // Add a second metric
   metrics->SetFileAccessEventMetrics("v1.0", "rule_xyz", FileAccessMetricStatus::kOK,
                                      ES_EVENT_TYPE_AUTH_OPEN, FileAccessPolicyDecision::kDenied);
+  metrics->DrainEventQueue();
 
   // Re-check expected counts. One was an update, so should only be 2 items
   XCTAssertEqual(metrics->faa_event_counts_cache_.size(), 2);
@@ -366,11 +368,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
 }
 
 - (void)testUpdateEventStats {
-  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_EXEC, NULL);
-  esMsg.seq_num = 0;
-  esMsg.global_seq_num = 0;
-
-  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics *){
+  std::shared_ptr<MetricsPeer> metrics = CreateBasicMetricsPeer(self.q, ^(Metrics*){
                                                                 });
 
   EventStatsTuple eventStats{Processor::kRecorder, ES_EVENT_TYPE_NOTIFY_EXEC};
@@ -379,7 +377,8 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
   // Map does not initially contain entries
   XCTAssertEqual(0, metrics->drop_cache_.size());
 
-  metrics->UpdateEventStats(Processor::kRecorder, &esMsg);
+  metrics->UpdateEventStats(Processor::kRecorder, ES_EVENT_TYPE_NOTIFY_EXEC, 0, 0);
+  metrics->DrainEventQueue();
 
   // After the first update, 2 entries exist, one for the event, and one for global
   XCTAssertEqual(2, metrics->drop_cache_.size());
@@ -389,10 +388,8 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
   XCTAssertEqual(0, metrics->drop_cache_[globalStats].drops);
 
   // Increment sequence numbers by 1 and check that no drop was detected
-  esMsg.seq_num++;
-  esMsg.global_seq_num++;
-
-  metrics->UpdateEventStats(Processor::kRecorder, &esMsg);
+  metrics->UpdateEventStats(Processor::kRecorder, ES_EVENT_TYPE_NOTIFY_EXEC, 1, 1);
+  metrics->DrainEventQueue();
 
   XCTAssertEqual(2, metrics->drop_cache_.size());
   XCTAssertEqual(2, metrics->drop_cache_[eventStats].next_seq_num);
@@ -400,11 +397,9 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
   XCTAssertEqual(2, metrics->drop_cache_[globalStats].next_seq_num);
   XCTAssertEqual(0, metrics->drop_cache_[globalStats].drops);
 
-  // Now incremenet sequence numbers by a large amount to trigger drop detection
-  esMsg.seq_num += 10;
-  esMsg.global_seq_num += 10;
-
-  metrics->UpdateEventStats(Processor::kRecorder, &esMsg);
+  // Now increment sequence numbers by a large amount to trigger drop detection
+  metrics->UpdateEventStats(Processor::kRecorder, ES_EVENT_TYPE_NOTIFY_EXEC, 11, 11);
+  metrics->DrainEventQueue();
 
   XCTAssertEqual(2, metrics->drop_cache_.size());
   XCTAssertEqual(12, metrics->drop_cache_[eventStats].next_seq_num);
@@ -417,26 +412,16 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
   id mockEventProcessingTimes = OCMClassMock([SNTMetricInt64Gauge class]);
   id mockEventCounts = OCMClassMock([SNTMetricCounter class]);
   int64_t nanos = 1234;
-  es_message_t esExecMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, NULL);
-  es_message_t esOpenMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, NULL);
-
-  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
-  mockESApi->SetExpectationsRetainReleaseMessage();
-
-  // Initial update will have non-zero sequence numbers, triggering drop detection
-  es_message_t esMsgWithDrops = MakeESMessage(ES_EVENT_TYPE_NOTIFY_EXEC, NULL);
-  esMsgWithDrops.seq_num = 123;
-  esMsgWithDrops.global_seq_num = 123;
 
   OCMStub([mockEventCounts incrementBy:0 forFieldValues:[OCMArg any]])
       .ignoringNonObjectArgs()
-      .andDo(^(NSInvocation *inv) {
+      .andDo(^(NSInvocation* inv) {
         dispatch_semaphore_signal(self.sema);
       });
 
-  OCMStub([(SNTMetricInt64Gauge *)mockEventProcessingTimes set:nanos forFieldValues:[OCMArg any]])
+  OCMStub([(SNTMetricInt64Gauge*)mockEventProcessingTimes set:nanos forFieldValues:[OCMArg any]])
       .ignoringNonObjectArgs()
-      .andDo(^(NSInvocation *inv) {
+      .andDo(^(NSInvocation* inv) {
         dispatch_semaphore_signal(self.sema);
       });
 
@@ -444,21 +429,19 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
   auto metrics =
       std::make_shared<MetricsPeer>(self.q, timer, 100, mockEventProcessingTimes, mockEventCounts,
                                     mockEventCounts, mockEventCounts, mockEventCounts, nil,
-                                    ^(santa::Metrics *m){
+                                    ^(santa::Metrics* m){
                                         // This block intentionally left blank
                                     });
 
-  {
-    Message execMsg(mockESApi, &esExecMsg);
-    Message openMsg(mockESApi, &esOpenMsg);
-    metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos, execMsg);
-    metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos * 2,
-                             openMsg);
-  }
-  metrics->UpdateEventStats(Processor::kRecorder, &esMsgWithDrops);
+  metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos,
+                           ES_EVENT_TYPE_AUTH_EXEC);
+  metrics->SetEventMetrics(Processor::kAuthorizer, EventDisposition::kProcessed, nanos * 2,
+                           ES_EVENT_TYPE_AUTH_OPEN);
+  metrics->UpdateEventStats(Processor::kRecorder, ES_EVENT_TYPE_NOTIFY_EXEC, 123, 123);
   metrics->AddRateLimitingMetrics(123);
   metrics->SetFileAccessEventMetrics("v1.0", "rule_abc", FileAccessMetricStatus::kOK,
                                      ES_EVENT_TYPE_AUTH_OPEN, FileAccessPolicyDecision::kDenied);
+  metrics->DrainEventQueue();
 
   // First ensure we have the expected map sizes
   XCTAssertEqual(metrics->event_counts_cache_.size(), 2);
@@ -467,7 +450,7 @@ std::shared_ptr<MetricsPeer> CreateBasicMetricsPeer(dispatch_queue_t q, void (^b
   XCTAssertEqual(metrics->faa_event_counts_cache_.size(), 1);
   XCTAssertEqual(metrics->drop_cache_.size(), 2);
 
-  EventStatsTuple eventStats{Processor::kRecorder, esMsgWithDrops.event_type};
+  EventStatsTuple eventStats{Processor::kRecorder, ES_EVENT_TYPE_NOTIFY_EXEC};
   EventStatsTuple globalStats{Processor::kRecorder, ES_EVENT_TYPE_LAST};
   XCTAssertEqual(metrics->drop_cache_[eventStats].next_seq_num, 124);
   XCTAssertEqual(metrics->drop_cache_[eventStats].drops, 123);

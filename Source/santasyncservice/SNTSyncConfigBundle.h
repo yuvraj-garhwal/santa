@@ -1,4 +1,4 @@
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -20,8 +20,9 @@
 
 __BEGIN_DECLS
 
-SNTConfigBundle *PostflightConfigBundle(SNTSyncState *syncState);
-SNTConfigBundle *RuleSyncConfigBundle();
-SNTConfigBundle *SyncTypeConfigBundle(SNTSyncType syncType);
+SNTConfigBundle* PreflightConfigBundle(SNTSyncState* syncState);
+SNTConfigBundle* PostflightConfigBundle(SNTSyncState* syncState);
+SNTConfigBundle* RuleSyncConfigBundle();
+SNTConfigBundle* SyncTypeConfigBundle(SNTSyncType syncType);
 
 __END_DECLS

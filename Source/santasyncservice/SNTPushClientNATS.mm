@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -34,12 +34,14 @@ __BEGIN_DECLS
 // Include NATS C client header
 #import "src/nats.h"
 
+#include <openssl/x509v3.h>
+
 __END_DECLS
 
 namespace pbv1 = ::santa::commands::v1;
 
 // Helper function to convert response code to readable string using protobuf generated code
-NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
+NSString* ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   // Try the generated _Name() function first
   std::string name = ::pbv1::SantaCommandResponse::Error_Name(code);
   if (!name.empty()) {
@@ -47,10 +49,10 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   }
 
   // Fallback to descriptor API if _Name() doesn't recognize the value
-  const google::protobuf::EnumDescriptor *descriptor =
+  const google::protobuf::EnumDescriptor* descriptor =
       ::pbv1::SantaCommandResponse::Error_descriptor();
   if (descriptor) {
-    const google::protobuf::EnumValueDescriptor *value_desc =
+    const google::protobuf::EnumValueDescriptor* value_desc =
         descriptor->FindValueByNumber(static_cast<int>(code));
     if (value_desc) {
       std::string_view name_view = value_desc->name();
@@ -63,13 +65,73 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
                                     static_cast<unsigned int>(code)];
 }
 
+// Returns true if the leaf certificate has at least one DNS SAN that is a subdomain of
+// push.northpole.security. Extracted from NATSSSLVerifyCallback for testability.
+extern "C" bool NATSLeafCertHasPushDomain(X509* cert) {
+  static const char kRequiredDomainSuffix[] = ".push.northpole.security";
+  static const size_t kRequiredDomainSuffixLen = sizeof(kRequiredDomainSuffix) - 1;
+
+  GENERAL_NAMES* sans = (GENERAL_NAMES*)X509_get_ext_d2i(cert, NID_subject_alt_name, NULL, NULL);
+  if (!sans) return false;
+
+  bool matched = false;
+  for (int i = 0; i < sk_GENERAL_NAME_num(sans); i++) {
+    GENERAL_NAME* san = sk_GENERAL_NAME_value(sans, i);
+    if (san->type != GEN_DNS) continue;
+
+    const char* dnsName = (const char*)ASN1_STRING_get0_data(san->d.dNSName);
+    size_t dnsLen = (size_t)ASN1_STRING_length(san->d.dNSName);
+
+    // Reject SANs with embedded NUL bytes (CVE-2009-2408 class attack).
+    if (memchr(dnsName, '\0', dnsLen) != NULL) continue;
+
+    if (dnsLen > kRequiredDomainSuffixLen &&
+        strncasecmp(dnsName + dnsLen - kRequiredDomainSuffixLen, kRequiredDomainSuffix,
+                    kRequiredDomainSuffixLen) == 0) {
+      matched = true;
+      break;
+    }
+  }
+  GENERAL_NAMES_free(sans);
+  return matched;
+}
+
+// SSL verification callback for production NATS connections. Enforces that the leaf
+// certificate's SAN is a hostname within push.northpole.security, in addition to the
+// standard chain validation performed by preverifyOk. This closes the MITM gap that
+// exists when hostname verification is not enabled via NATS_FORCE_HOST_VERIFICATION:
+// without this check, any certificate from any trusted CA would be accepted.
+static int NATSSSLVerifyCallback(int preverifyOk, void* ctx) {
+  if (!preverifyOk) return 0;
+
+  X509_STORE_CTX* storeCtx = (X509_STORE_CTX*)ctx;
+
+  // Only apply the domain check to the leaf certificate; intermediate and root
+  // CAs are validated by preverifyOk alone.
+  if (X509_STORE_CTX_get_error_depth(storeCtx) != 0) return 1;
+
+  X509* cert = X509_STORE_CTX_get_current_cert(storeCtx);
+  if (!cert) return 0;
+
+  bool ok = NATSLeafCertHasPushDomain(cert);
+#ifdef DEBUG
+  if (!ok) {
+    LOGW(@"NATS: Leaf certificate SAN does not match *.push.northpole.security "
+         @"(allowed in DEBUG build)");
+  }
+  return 1;
+#else
+  return ok ? 1 : 0;
+#endif
+}
+
 @interface SNTPushClientNATS ()
 @property(weak) id<SNTPushNotificationsSyncDelegate> syncDelegate;
-@property(nonatomic) natsConnection *conn;
+@property(nonatomic) natsConnection* conn;
 // Array of natsSubscription pointers wrapped in NSValue
-@property(nonatomic) NSMutableArray<NSValue *> *tagSubscriptions;
+@property(nonatomic) NSMutableArray<NSValue*>* tagSubscriptions;
 // Commands subscription
-@property(nonatomic) natsSubscription *commandsSubscription;
+@property(nonatomic) natsSubscription* commandsSubscription;
 // Single queue for connection management
 @property(nonatomic) dispatch_queue_t connectionQueue;
 // Queue for processing messages
@@ -78,22 +140,24 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
 @property(nonatomic, readwrite) NSUInteger fullSyncInterval;
 @property(atomic) BOOL isShuttingDown;
 // Push notification configuration from preflight
-@property(nonatomic, copy) NSString *pushServer;
+@property(nonatomic, copy) NSString* pushServer;
 // nkey
-@property(nonatomic, copy) NSString *pushToken;
-@property(nonatomic, copy) NSString *jwt;
-@property(nonatomic, copy) NSString *pushDeviceID;
-@property(nonatomic, copy) NSArray<NSString *> *tags;
-@property(nonatomic, copy) NSData *hmacKey;
+@property(nonatomic, copy) NSString* pushToken;
+@property(nonatomic, copy) NSString* jwt;
+@property(nonatomic, copy) NSString* pushDeviceID;
+@property(nonatomic, copy) NSArray<NSString*>* tags;
+@property(nonatomic, copy) NSData* hmacKey;
 // Nonce cache for replay protection
 // Two-generation cache with lazy rotation
-@property(nonatomic) NSMutableSet<NSString *> *currentNonces;
-@property(nonatomic) NSMutableSet<NSString *> *previousNonces;
+@property(nonatomic) NSMutableSet<NSString*>* currentNonces;
+@property(nonatomic) NSMutableSet<NSString*>* previousNonces;
 @property(nonatomic) int64_t lastRotationTime;
 // Connection retry state
 @property(nonatomic) dispatch_source_t connectionRetryTimer;
 @property(atomic) NSInteger retryAttempt;
 @property(atomic) BOOL isRetrying;
+// Track the last error for better retry diagnostics
+@property(nonatomic, copy) NSString* lastConnectionError;
 @end
 
 @implementation SNTPushClientNATS
@@ -127,11 +191,11 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   }
 }
 
-- (void)configureWithPushServer:(NSString *)server
-                      pushToken:(NSString *)token
-                            jwt:(NSString *)jwt
-                   pushDeviceID:(NSString *)deviceID
-                           tags:(NSArray<NSString *> *)tags {
+- (void)configureWithPushServer:(NSString*)server
+                      pushToken:(NSString*)token
+                            jwt:(NSString*)jwt
+                   pushDeviceID:(NSString*)deviceID
+                           tags:(NSArray<NSString*>*)tags {
   dispatch_async(self.connectionQueue, ^{
     if (self.isShuttingDown) return;
 
@@ -140,7 +204,7 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
       return;
     }
 
-    NSString *fullServer;
+    NSString* fullServer;
 #ifdef DEBUG
     // In debug builds, allow overriding the domain suffix and avoid TLS checks.
     LOGW(@"NATS: Domain check disabled - using server as-is: %@", server);
@@ -180,8 +244,8 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
     } else if (self.tags != nil && tags == nil) {
       tagsChanged = YES;
     } else if (self.tags != nil && tags != nil) {
-      NSSet *oldTagSet = [NSSet setWithArray:self.tags];
-      NSSet *newTagSet = [NSSet setWithArray:tags];
+      NSSet* oldTagSet = [NSSet setWithArray:self.tags];
+      NSSet* newTagSet = [NSSet setWithArray:tags];
       tagsChanged = ![oldTagSet isEqualToSet:newTagSet];
     }
 
@@ -303,7 +367,7 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
     natsStatus status;
 
     // Create connection options
-    natsOptions *opts = NULL;
+    natsOptions* opts = NULL;
     status = natsOptions_Create(&opts);
     if (status != NATS_OK) {
       LOGE(@"NATS: Failed to create options: %s", natsStatus_GetText(status));
@@ -311,7 +375,7 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
     }
 
     // Set server URL with TLS unless debug mode is enabled
-    NSString *serverURL;
+    NSString* serverURL;
 
 #ifndef DEBUG
     // Make sure it's running on push.northpole.security and on port 443
@@ -341,9 +405,16 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
       return;
     }
 
+    status = natsOptions_SetSSLVerificationCallback(opts, NATSSSLVerifyCallback);
+    if (status != NATS_OK) {
+      LOGE(@"NATS: Failed to set SSL verification callback: %s", natsStatus_GetText(status));
+      natsOptions_Destroy(opts);
+      return;
+    }
+
     // Set nkey and JWT for authentication
     // Create a combined string with JWT and seed (nkey) separated by newlines
-    NSString *jwtAndSeed = [NSString
+    NSString* jwtAndSeed = [NSString
         stringWithFormat:
             @"-----BEGIN NATS USER JWT-----\n%@\n------END NATS USER JWT------\n\n-----BEGIN USER "
             @"NKEY SEED-----\n%@\n------END USER NKEY SEED------",
@@ -361,20 +432,42 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
     natsOptions_SetMaxReconnect(opts, -1);  // Infinite reconnects
 
     // Set error callback to catch subscription violations and other errors
-    natsOptions_SetErrorHandler(opts, &errorHandler, (__bridge void *)self);
+    natsOptions_SetErrorHandler(opts, &errorHandler, (__bridge void*)self);
 
     // Set connection callbacks for better monitoring
-    natsOptions_SetDisconnectedCB(opts, &disconnectedCallback, (__bridge void *)self);
-    natsOptions_SetReconnectedCB(opts, &reconnectedCallback, (__bridge void *)self);
-    natsOptions_SetClosedCB(opts, &closedCallback, (__bridge void *)self);
+    natsOptions_SetDisconnectedCB(opts, &disconnectedCallback, (__bridge void*)self);
+    natsOptions_SetReconnectedCB(opts, &reconnectedCallback, (__bridge void*)self);
+    natsOptions_SetClosedCB(opts, &closedCallback, (__bridge void*)self);
 
     // Create connection
-    natsConnection *conn = NULL;
+    natsConnection* conn = NULL;
     status = natsConnection_Connect(&conn, opts);
     natsOptions_Destroy(opts);
 
     if (status != NATS_OK) {
-      LOGE(@"NATS: Failed to connect: %s", natsStatus_GetText(status));
+      // Capture detailed error information for diagnostics
+      const char* statusText = natsStatus_GetText(status);
+      NSString* errorDetail =
+          [NSString stringWithFormat:@"%s (code: %d)", statusText ?: "unknown", status];
+
+      // Categorize the error for better diagnostics
+      NSString* errorCategory;
+      switch (status) {
+        case NATS_TIMEOUT: errorCategory = @"TIMEOUT"; break;
+        case NATS_NO_SERVER: errorCategory = @"NO_SERVER"; break;
+        case NATS_IO_ERROR: errorCategory = @"IO_ERROR"; break;
+        case NATS_SECURE_CONNECTION_WANTED:
+        case NATS_SECURE_CONNECTION_REQUIRED:
+        case NATS_SSL_ERROR: errorCategory = @"TLS_ERROR"; break;
+        case NATS_CONNECTION_AUTH_FAILED:
+        case NATS_NOT_PERMITTED: errorCategory = @"AUTH_ERROR"; break;
+        case NATS_NO_RESPONDERS: errorCategory = @"NO_RESPONDERS"; break;
+        default: errorCategory = @"OTHER"; break;
+      }
+
+      self.lastConnectionError = [NSString stringWithFormat:@"[%@] %@", errorCategory, errorDetail];
+      LOGE(@"NATS: Failed to connect to %@ - %@ (category: %@)", serverURL, errorDetail,
+           errorCategory);
       [self scheduleConnectionRetry];
       return;
     }
@@ -382,6 +475,7 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
     LOGI(@"NATS: Connected to %@", serverURL);
     self.conn = conn;
     self.isConnected = YES;
+    self.lastConnectionError = nil;
 
     // Reset retry state on successful connection
     self.retryAttempt = 0;
@@ -440,7 +534,7 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   });
 }
 
-- (void)cleanupSubscription:(natsSubscription **)subscription {
+- (void)cleanupSubscription:(natsSubscription**)subscription {
   if (subscription && *subscription) {
     natsSubscription_Unsubscribe(*subscription);
     natsSubscription_Destroy(*subscription);
@@ -454,8 +548,8 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   LOGD(@"NATS: Unsubscribing from all topics");
 
   // Unsubscribe all tag subscriptions
-  for (NSValue *subValue in self.tagSubscriptions) {
-    natsSubscription *sub = (natsSubscription *)[subValue pointerValue];
+  for (NSValue* subValue in self.tagSubscriptions) {
+    natsSubscription* sub = (natsSubscription*)[subValue pointerValue];
     if (sub) {
       natsSubscription_Unsubscribe(sub);
       natsSubscription_Destroy(sub);
@@ -475,12 +569,12 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   LOGD(@"NATS: All topics unsubscribed");
 }
 
-- (BOOL)isValidNATSTopic:(NSString *)topic {
+- (BOOL)isValidNATSTopic:(NSString*)topic {
   if (!topic || topic.length == 0) {
     return NO;
   }
 
-  NSString *suffix = nil;
+  NSString* suffix = nil;
 
   // Check if topic starts with santa.host. or santa.tag.
   if ([topic hasPrefix:@"santa.host."]) {
@@ -513,9 +607,9 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
     LOGD(@"NATS: Processing %lu tags from preflight", (unsigned long)self.tags.count);
 
     // Keep track of already subscribed topics to avoid duplicates
-    NSMutableSet *subscribedTopics = [NSMutableSet set];
+    NSMutableSet* subscribedTopics = [NSMutableSet set];
 
-    for (NSString *tag in self.tags) {
+    for (NSString* tag in self.tags) {
       LOGD(@"NATS: Processing tag: '%@'", tag);
 
       // Skip if we've already subscribed to this topic
@@ -529,9 +623,9 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
         continue;
       }
 
-      natsSubscription *tagSub = NULL;
+      natsSubscription* tagSub = NULL;
       status = natsConnection_Subscribe(&tagSub, self.conn, [tag UTF8String], &messageHandler,
-                                        (__bridge void *)self);
+                                        (__bridge void*)self);
 
       if (status != NATS_OK) {
         LOGE(@"NATS: Failed to subscribe to tag topic %@: %s", tag, natsStatus_GetText(status));
@@ -547,13 +641,13 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   // Subscribe to commands topic: santa.host.<device-id>.commands
   // Note: Failure to subscribe to commands topic is non-fatal - client continues operating
   if (self.pushDeviceID.length > 0) {
-    NSString *commandsTopic =
+    NSString* commandsTopic =
         [NSString stringWithFormat:@"santa.host.%@.commands", self.pushDeviceID];
     LOGD(@"NATS: Subscribing to commands topic: %@", commandsTopic);
 
-    natsSubscription *commandsSub = NULL;
+    natsSubscription* commandsSub = NULL;
     status = natsConnection_Subscribe(&commandsSub, self.conn, [commandsTopic UTF8String],
-                                      &commandMessageHandler, (__bridge void *)self);
+                                      &commandMessageHandler, (__bridge void*)self);
 
     if (status != NATS_OK) {
       LOGE(@"NATS: Failed to subscribe to commands topic %@: %s (non-fatal, continuing)",
@@ -569,25 +663,50 @@ NSString *ResponseCodeToString(::pbv1::SantaCommandResponse::Error code) {
   }
 }
 
+// Handle a push notification for the given subject by dispatching a sync.
+// Tag subjects (santa.tag.*) get a random jitter delay of 0-180 seconds to
+// avoid thundering herd when many hosts share the same tag. Host subjects
+// (santa.host.*) trigger an immediate sync.
+- (void)handlePushNotificationForSubject:(NSString*)subject {
+  dispatch_async(self.messageQueue, ^{
+    if (!self.isShuttingDown) {
+      uint32_t jitterSeconds = 0;
+      if ([subject hasPrefix:@"santa.tag."]) {
+        jitterSeconds = arc4random_uniform(181);
+        LOGI(@"NATS: Scheduling sync in %u seconds (jitter) due to tag message on %@",
+             jitterSeconds, subject);
+      } else {
+        LOGI(@"NATS: Triggering immediate sync due to message on %@", subject);
+      }
+
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.isShuttingDown) {
+          [self.syncDelegate syncSecondsFromNow:jitterSeconds];
+        }
+      });
+    }
+  });
+}
+
 // NATS message handler
-static void messageHandler(natsConnection *nc, natsSubscription *sub, natsMsg *msg, void *closure) {
+static void messageHandler(natsConnection* nc, natsSubscription* sub, natsMsg* msg, void* closure) {
   if (!closure || !msg) {
     natsMsg_Destroy(msg);
     return;
   }
 
-  SNTPushClientNATS *self = (__bridge SNTPushClientNATS *)closure;
+  SNTPushClientNATS* self = (__bridge SNTPushClientNATS*)closure;
   if (!self || self.isShuttingDown) {
     natsMsg_Destroy(msg);
     return;
   }
 
-  const char *subject = natsMsg_GetSubject(msg);
-  const char *data = natsMsg_GetData(msg);
+  const char* subject = natsMsg_GetSubject(msg);
+  const char* data = natsMsg_GetData(msg);
   int dataLen = natsMsg_GetDataLength(msg);
 
-  NSString *msgSubject = subject ? @(subject) : @"<unknown>";
-  NSString *msgData;
+  NSString* msgSubject = subject ? @(subject) : @"<unknown>";
+  NSString* msgData;
   if (data && dataLen > 0) {
     // Decode the payload as a UTF-8 string.
     // TODO in the future handle binary data e.g. protobuf if / when needed.
@@ -605,25 +724,14 @@ static void messageHandler(natsConnection *nc, natsSubscription *sub, natsMsg *m
   //
   // IMPORTANT: Do not touch the nats objects in this block they are owned by
   // the nats library and will be destroyed after this block.
-  dispatch_async(self.messageQueue, ^{
-    if (!self.isShuttingDown) {
-      LOGI(@"NATS: Triggering immediate sync due to message on %@", msgSubject);
-
-      // Queue sync to main thread
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self.isShuttingDown) {
-          [self.syncDelegate sync];
-        }
-      });
-    }
-  });
+  [self handlePushNotificationForSubject:msgSubject];
 
   natsMsg_Destroy(msg);
 }
 
 // Publish a command response to the reply topic
-- (void)publishResponse:(const ::pbv1::SantaCommandResponse &)response
-           toReplyTopic:(NSString *)replyTopic {
+- (void)publishResponse:(const ::pbv1::SantaCommandResponse&)response
+           toReplyTopic:(NSString*)replyTopic {
   // Failures are logged but don't crash the client
   if (!replyTopic || replyTopic.length == 0) {
     LOGW(@"NATS: Cannot publish command response - no reply topic provided (non-fatal)");
@@ -660,22 +768,59 @@ static void messageHandler(natsConnection *nc, natsSubscription *sub, natsMsg *m
   });
 }
 
+// Helper function to safely get the last error from a NATS connection as an NSString.
+static NSString* GetNATSLastError(natsConnection* nc) {
+  if (!nc) {
+    return nil;
+  }
+
+  // natsConnection_ReadLastError truncates to this size; 256 matches the internal
+  // NATS_MAX_ERR_LEN defined in nats.c.
+  static constexpr size_t kNATSErrBufSize = 256;
+  char errBuf[kNATSErrBufSize] = {};
+  natsConnection_ReadLastError(nc, errBuf, kNATSErrBufSize);
+
+  if (errBuf[0] != '\0') {
+    return @(errBuf);
+  }
+  return nil;
+}
+
 // NATS error handler callback
-static void errorHandler(natsConnection *nc, natsSubscription *sub, natsStatus err, void *closure) {
+static void errorHandler(natsConnection* nc, natsSubscription* sub, natsStatus err, void* closure) {
   if (!closure) return;
 
-  SNTPushClientNATS *self = (__bridge SNTPushClientNATS *)closure;
-  const char *lastError = natsStatus_GetText(err);
-  const char *subSubject = sub ? natsSubscription_GetSubject(sub) : "unknown";
+  SNTPushClientNATS* self = (__bridge SNTPushClientNATS*)closure;
+  const char* statusText = natsStatus_GetText(err);
+  const char* subSubject = sub ? natsSubscription_GetSubject(sub) : "unknown";
 
-  LOGE(@"NATS Error: %s (status: %d) on subscription: %s", lastError ? lastError : "unknown error",
-       err, subSubject);
+  // Get the detailed last error from the connection (safely copied to NSString)
+  NSString* connLastError = GetNATSLastError(nc);
 
-  // Check for specific error types
-  // NATS doesn't expose specific permission violation status, but we can check the error text
-  if (err == NATS_ERR || (lastError && strstr(lastError, "violation")) ||
-      (lastError && strstr(lastError, "Permitted"))) {
-    LOGE(@"NATS: Permission/Subscription violation on subject: %s", subSubject);
+  // Log with server context and both error sources
+  NSString* errorDetail =
+      connLastError.length > 0 && (!statusText || ![connLastError isEqualToString:@(statusText)])
+          ? [NSString stringWithFormat:@"%s - %@", statusText ?: "unknown", connLastError]
+          : [NSString stringWithFormat:@"%s", statusText ?: "unknown"];
+
+  LOGE(@"NATS Error on %@: %@ (status: %d) on subscription: %s", self.pushServer ?: @"server",
+       errorDetail, err, subSubject);
+
+  // Check for permission/subscription violations.
+  // NATS doesn't expose a specific permission violation status code, so we check the error text.
+  //
+  // We only schedule a manual reconnection if the connection has been closed by the server.
+  // This is because:
+  // 1. A "closed" connection is a terminal state - the NATS library will NOT automatically
+  //    reconnect from this state, so we must handle it ourselves.
+  // 2. A "disconnected" connection is transient - NATS handles reconnection automatically.
+  // 3. Subscription errors on an open connection are non-fatal - the connection remains
+  //    usable for other subscriptions, so no reconnection is needed.
+  if (err == NATS_ERR || (statusText && strstr(statusText, "violation")) ||
+      (statusText && strstr(statusText, "Permitted")) ||
+      [connLastError containsString:@"violation"] || [connLastError containsString:@"Permitted"]) {
+    LOGE(@"NATS: Permission/Subscription violation on %@ subject: %s", self.pushServer ?: @"server",
+         subSubject);
 
     // Permission errors on subscriptions don't necessarily mean the connection is dead.
     // The connection may still be alive and other subscriptions may work.
@@ -686,37 +831,50 @@ static void errorHandler(natsConnection *nc, natsSubscription *sub, natsStatus e
     // Verify if the connection is actually closed despite the permission error
     dispatch_async(self.connectionQueue, ^{
       if (self.conn && natsConnection_IsClosed(self.conn)) {
-        LOGE(@"NATS: Connection was closed by server due to permissions error, cleaning up and "
-             @"scheduling reconnect");
+        self.lastConnectionError = @"Permission violation - connection closed by server";
+        LOGE(@"NATS: Connection to %@ was closed by server due to permissions error, "
+             @"cleaning up and scheduling reconnect",
+             self.pushServer ?: @"server");
         self.isConnected = NO;
         natsConnection_Destroy(self.conn);
         self.conn = NULL;
         [self scheduleConnectionRetry];
       } else {
-        LOGD(@"NATS: Connection still alive despite subscription error on %s, continuing",
-             subSubject);
+        LOGD(@"NATS: Connection to %@ still alive despite subscription error on %s, continuing",
+             self.pushServer ?: @"server", subSubject);
       }
     });
   }
 }
 
 // NATS disconnected callback
-static void disconnectedCallback(natsConnection *nc, void *closure) {
+static void disconnectedCallback(natsConnection* nc, void* closure) {
   if (!closure) return;
-  SNTPushClientNATS *self = (__bridge SNTPushClientNATS *)closure;
-  LOGW(@"NATS: Disconnected from server");
+  SNTPushClientNATS* self = (__bridge SNTPushClientNATS*)closure;
+
+  // Get last error from NATS (safely copied to NSString for use in async block)
+  NSString* lastError = GetNATSLastError(nc);
+
+  NSString* errorInfo =
+      lastError.length > 0 ? [NSString stringWithFormat:@" - %@", lastError] : @"";
+  LOGW(@"NATS: Disconnected from %@%@", self.pushServer ?: @"server", errorInfo);
+
   dispatch_async(self.connectionQueue, ^{
+    if (lastError.length > 0) {
+      self.lastConnectionError = lastError;
+    }
     self.isConnected = NO;
   });
 }
 
 // NATS reconnected callback
-static void reconnectedCallback(natsConnection *nc, void *closure) {
+static void reconnectedCallback(natsConnection* nc, void* closure) {
   if (!closure) return;
-  SNTPushClientNATS *self = (__bridge SNTPushClientNATS *)closure;
-  LOGI(@"NATS: Reconnected to server");
+  SNTPushClientNATS* self = (__bridge SNTPushClientNATS*)closure;
+  LOGI(@"NATS: Reconnected to %@", self.pushServer ?: @"server");
   dispatch_async(self.connectionQueue, ^{
     self.isConnected = YES;
+    self.lastConnectionError = nil;
 
     // Trigger sync with jitter to avoid thundering herd
     // We might have missed push notifications while disconnected
@@ -738,18 +896,29 @@ static void reconnectedCallback(natsConnection *nc, void *closure) {
 }
 
 // NATS closed callback
-static void closedCallback(natsConnection *nc, void *closure) {
+static void closedCallback(natsConnection* nc, void* closure) {
   if (!closure) return;
-  SNTPushClientNATS *self = (__bridge SNTPushClientNATS *)closure;
-  LOGI(@"NATS: Connection closed");
+  SNTPushClientNATS* self = (__bridge SNTPushClientNATS*)closure;
+
+  // Get last error from NATS (safely copied to NSString for use in async block)
+  NSString* lastError = GetNATSLastError(nc);
+
+  NSString* errorInfo =
+      lastError.length > 0 ? [NSString stringWithFormat:@" - %@", lastError] : @"";
+  LOGI(@"NATS: Connection to %@ closed%@", self.pushServer ?: @"server", errorInfo);
+
   dispatch_async(self.connectionQueue, ^{
+    if (lastError.length > 0) {
+      self.lastConnectionError = lastError;
+    }
     self.isConnected = NO;
 
     // If we're not shutting down, schedule a reconnection attempt
     // The closed callback is called when the connection is permanently closed
     // and NATS won't automatically reconnect, so we need to do it ourselves
     if (!self.isShuttingDown && self.conn) {
-      LOGI(@"NATS: Connection closed unexpectedly, cleaning up and scheduling reconnect");
+      LOGI(@"NATS: Connection to %@ closed unexpectedly, cleaning up and scheduling reconnect",
+           self.pushServer ?: @"server");
 
       // Clean up the closed connection
       natsConnection_Destroy(self.conn);
@@ -781,8 +950,11 @@ static void closedCallback(natsConnection *nc, void *closure) {
     currentRetryDelay = 300.0 + arc4random_uniform(301);  // 5-10 minutes
   }
 
-  LOGW(@"NATS: Connection failed, will retry in %.1f seconds (attempt %ld)", currentRetryDelay,
-       (long)self.retryAttempt);
+  LOGW(@"NATS: Connection to %@ failed%@, will retry in %.1f seconds (attempt %ld)",
+       self.pushServer ?: @"server",
+       self.lastConnectionError ? [NSString stringWithFormat:@" (%@)", self.lastConnectionError]
+                                : @"",
+       currentRetryDelay, (long)self.retryAttempt);
 
   // Cancel any existing retry timer
   if (self.connectionRetryTimer) {
@@ -827,12 +999,44 @@ static void closedCallback(natsConnection *nc, void *closure) {
 }
 
 #pragma mark - SNTPushNotificationsClientDelegate
-- (NSString *)token {
+
+- (void)forceReconnect {
+  dispatch_async(self.connectionQueue, ^{
+    if (self.isShuttingDown) return;
+
+    LOGI(@"NATS: Force reconnect requested - resetting connection state");
+
+    // Cancel any pending retry timer
+    if (self.connectionRetryTimer) {
+      dispatch_source_cancel(self.connectionRetryTimer);
+      self.connectionRetryTimer = nil;
+    }
+
+    // Unsubscribe and close existing connection
+    [self unsubscribeAll];
+
+    if (self.conn) {
+      natsConnection_Close(self.conn);
+      natsConnection_Destroy(self.conn);
+      self.conn = NULL;
+    }
+
+    self.isConnected = NO;
+    self.retryAttempt = 0;
+    self.isRetrying = NO;
+
+    // Note: We intentionally do NOT call [self connect] here.
+    // The caller should trigger a sync after this, which will call
+    // handlePreflightSyncState with fresh credentials and reconnect.
+  });
+}
+
+- (NSString*)token {
   // NATS doesn't use tokens like FCM
   return [[SNTConfigurator configurator] machineID];
 }
 
-- (void)handlePreflightSyncState:(SNTSyncState *)syncState {
+- (void)handlePreflightSyncState:(SNTSyncState*)syncState {
   LOGD(@"NATS: handlePreflightSyncState - server: %@, deviceID: %@", syncState.pushServer,
        syncState.pushDeviceID);
 
@@ -847,8 +1051,15 @@ static void closedCallback(natsConnection *nc, void *closure) {
 
     // Now attempt to connect
     [self connect];
+
+    // Only update the sync interval when we have valid push configuration.
+    // Without this guard, sync v1 clients (with no push infrastructure) would
+    // have their interval overwritten to the minimum (60s).
+    if (syncState.pushNotificationsFullSyncInterval) {
+      self.fullSyncInterval = syncState.pushNotificationsFullSyncInterval.unsignedIntegerValue;
+    }
   } else {
-    NSMutableArray *missing = [NSMutableArray array];
+    NSMutableArray* missing = [NSMutableArray array];
     if (!syncState.pushServer) [missing addObject:@"server"];
     if (!syncState.pushNKey) [missing addObject:@"nkey"];
     if (!syncState.pushJWT) [missing addObject:@"JWT"];
@@ -857,15 +1068,13 @@ static void closedCallback(natsConnection *nc, void *closure) {
          [missing componentsJoinedByString:@", "]);
   }
 
+  // HMAC key is independent of connection credentials — update or clear
+  // regardless of whether the full push config was present.
   if (syncState.pushHMACKey) {
     self.hmacKey = syncState.pushHMACKey;
   } else {
     LOGW(@"NATS: No push HMAC key received from preflight");
-  }
-
-  // Update sync interval to avoid polling Workshop.
-  if (syncState.pushNotificationsFullSyncInterval > 0) {
-    self.fullSyncInterval = syncState.pushNotificationsFullSyncInterval;
+    self.hmacKey = nil;
   }
 }
 

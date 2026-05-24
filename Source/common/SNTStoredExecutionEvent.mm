@@ -23,13 +23,13 @@
 
 @implementation SNTStoredExecutionEvent
 
-- (nullable instancetype)initWithFileInfo:(nullable SNTFileInfo *)fileInfo {
+- (nullable instancetype)initWithFileInfo:(nullable SNTFileInfo*)fileInfo {
   self = [super init];
   if (self) {
     _filePath = fileInfo.path;
     _fileSHA256 = fileInfo.SHA256;
-    NSError *csError;
-    MOLCodesignChecker *cs = [fileInfo codesignCheckerWithError:&csError];
+    NSError* csError;
+    MOLCodesignChecker* cs = [fileInfo codesignCheckerWithError:&csError];
     if (csError) {
       _signingStatus =
           (csError.code == errSecCSUnsigned) ? SNTSigningStatusUnsigned : SNTSigningStatusInvalid;
@@ -51,7 +51,7 @@
   return YES;
 }
 
-- (void)encodeWithCoder:(NSCoder *)coder {
+- (void)encodeWithCoder:(NSCoder*)coder {
   [super encodeWithCoder:coder];
   ENCODE(coder, fileSHA256);
   ENCODE(coder, filePath);
@@ -80,8 +80,12 @@
 
   ENCODE(coder, executingUser);
   ENCODE_BOXABLE(coder, decision);
+  ENCODE_BOXABLE(coder, auditReturn);
   ENCODE_BOXABLE(coder, holdAndAsk);
   ENCODE_BOXABLE(coder, silentTouchID);
+  ENCODE_BOXABLE(coder, seatbeltRequired);
+  ENCODE_BOXABLE(coder, staticRule);
+  ENCODE_BOXABLE(coder, ruleId);
   ENCODE(coder, pid);
   ENCODE(coder, ppid);
   ENCODE(coder, parentName);
@@ -95,7 +99,7 @@
   ENCODE(coder, quarantineAgentBundleID);
 }
 
-- (instancetype)initWithCoder:(NSCoder *)decoder {
+- (instancetype)initWithCoder:(NSCoder*)decoder {
   self = [super initWithCoder:decoder];
   if (self) {
     DECODE(decoder, fileSHA256, NSString);
@@ -125,8 +129,12 @@
 
     DECODE(decoder, executingUser, NSString);
     DECODE_SELECTOR(decoder, decision, NSNumber, unsignedLongLongValue);
+    DECODE_SELECTOR(decoder, auditReturn, NSNumber, boolValue);
     DECODE_SELECTOR(decoder, holdAndAsk, NSNumber, boolValue);
     DECODE_SELECTOR(decoder, silentTouchID, NSNumber, boolValue);
+    DECODE_SELECTOR(decoder, seatbeltRequired, NSNumber, boolValue);
+    DECODE_SELECTOR(decoder, staticRule, NSNumber, boolValue);
+    DECODE_SELECTOR(decoder, ruleId, NSNumber, longLongValue);
     DECODE(decoder, pid, NSNumber);
     DECODE(decoder, ppid, NSNumber);
     DECODE(decoder, parentName, NSString);
@@ -145,7 +153,7 @@
 - (BOOL)isEqual:(id)other {
   if (other == self) return YES;
   if (![other isKindOfClass:[SNTStoredExecutionEvent class]]) return NO;
-  SNTStoredExecutionEvent *o = other;
+  SNTStoredExecutionEvent* o = other;
   return ([self.fileSHA256 isEqual:o.fileSHA256] && [super isEqual:other]);
 }
 
@@ -158,20 +166,20 @@
   return result;
 }
 
-- (NSString *)description {
+- (NSString*)description {
   return [NSString
       stringWithFormat:@"SNTStoredExecutionEvent[%@] with SHA-256: %@", self.idx, self.fileSHA256];
 }
 
-- (NSString *)publisherInfo {
+- (NSString*)publisherInfo {
   return Publisher(self.signingChain, self.teamID);
 }
 
-- (NSArray *)signingChainCertRefs {
+- (NSArray*)signingChainCertRefs {
   return CertificateChain(self.signingChain);
 }
 
-- (NSString *)uniqueID {
+- (NSString*)uniqueID {
   return self.fileSHA256;
 }
 

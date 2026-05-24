@@ -1,18 +1,19 @@
 /// Copyright 2022 Google Inc. All rights reserved.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
-#include "Source/santad/SNTCompilerController.h"
+#import "Source/santad/SNTCompilerController.h"
 
 #include <EndpointSecurity/EndpointSecurity.h>
 #import <OCMock/OCMock.h>
@@ -26,10 +27,9 @@
 #import "Source/common/SNTCachedDecision.h"
 #import "Source/common/SNTFileInfo.h"
 #include "Source/common/TestUtils.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/santad/Logs/EndpointSecurity/Logger.h"
-#import "Source/santad/SNTCompilerController.h"
 #import "Source/santad/SNTDecisionCache.h"
 
 using santa::Logger;
@@ -38,11 +38,11 @@ using santa::Message;
 static const pid_t PID_MAX = 99999;
 
 @interface SNTCompilerController (Testing)
-- (BOOL)isCompiler:(const audit_token_t &)tok;
-- (void)saveFakeDecision:(SNTFileInfo *)esFile;
-- (void)removeFakeDecision:(SNTFileInfo *)esFile;
-- (void)createTransitiveRule:(const Message &)esMsg
-                      target:(SNTFileInfo *)targetFile
+- (BOOL)isCompiler:(const audit_token_t&)tok;
+- (void)saveFakeDecision:(SNTFileInfo*)esFile;
+- (void)removeFakeDecision:(SNTFileInfo*)esFile;
+- (void)createTransitiveRule:(const Message&)esMsg
+                      target:(SNTFileInfo*)targetFile
                       logger:(std::shared_ptr<Logger>)logger;
 @end
 
@@ -71,7 +71,7 @@ static const pid_t PID_MAX = 99999;
 }
 
 - (void)testIsCompiler {
-  SNTCompilerController *cc = [[SNTCompilerController alloc] init];
+  SNTCompilerController* cc = [[SNTCompilerController alloc] init];
 
   // Ensure invalid PIDs are handled
   XCTAssertFalse([cc isCompiler:self.tokNegativePid]);
@@ -89,8 +89,46 @@ static const pid_t PID_MAX = 99999;
   XCTAssertFalse([cc isCompiler:self.tok1]);
 }
 
+- (void)testIsCompilerChecksPidversion {
+  SNTCompilerController* cc = [[SNTCompilerController alloc] init];
+
+  // Register PID 12 with pidversion 11
+  audit_token_t compilerTok = MakeAuditToken(12, 11);
+  [cc setProcess:compilerTok isCompiler:true];
+  XCTAssertTrue([cc isCompiler:compilerTok]);
+
+  // Same PID, different pidversion (simulates PID reuse after missed EXIT)
+  audit_token_t reusedTok = MakeAuditToken(12, 99);
+  XCTAssertFalse([cc isCompiler:reusedTok]);
+
+  // Stale entry should have been eagerly cleared — even the original token returns NO now
+  XCTAssertFalse([cc isCompiler:compilerTok]);
+
+  // Negative pidversion should work normally
+  audit_token_t negPidverTok = MakeAuditToken(50, -1);
+  [cc setProcess:negPidverTok isCompiler:true];
+  XCTAssertTrue([cc isCompiler:negPidverTok]);
+
+  // Same PID, different negative pidversion
+  audit_token_t differentNegPidverTok = MakeAuditToken(50, -2);
+  XCTAssertFalse([cc isCompiler:differentNegPidverTok]);
+
+  // Stale entry should have been eagerly cleared
+  XCTAssertFalse([cc isCompiler:negPidverTok]);
+}
+
+- (void)testIsCompilerPidversionZeroEdgeCase {
+  SNTCompilerController* cc = [[SNTCompilerController alloc] init];
+
+  // Pidversion 0 is indistinguishable from "no compiler" — this is a known
+  // false negative that requires ~2^32 forks to trigger. Verify the behavior.
+  audit_token_t zeroPidverTok = MakeAuditToken(42, 0);
+  [cc setProcess:zeroPidverTok isCompiler:true];
+  XCTAssertFalse([cc isCompiler:zeroPidverTok]);
+}
+
 - (void)testSetProcessIsCompiler {
-  SNTCompilerController *cc = [[SNTCompilerController alloc] init];
+  SNTCompilerController* cc = [[SNTCompilerController alloc] init];
 
   // Ensure invalid PIDs are handled
   XCTAssertNoThrow([cc setProcess:self.tokNegativePid isCompiler:true]);
@@ -123,7 +161,7 @@ static const pid_t PID_MAX = 99999;
   };
 
   OCMExpect([self.mockDecisionCache
-      cacheDecision:[OCMArg checkWithBlock:^BOOL(SNTCachedDecision *cd) {
+      cacheDecision:[OCMArg checkWithBlock:^BOOL(SNTCachedDecision* cd) {
         return cd.vnodeId == vnode && cd.decision == SNTEventStateAllowPendingTransitive &&
                [cd.sha256 isEqualToString:@"pending"];
       }]]);
@@ -131,7 +169,7 @@ static const pid_t PID_MAX = 99999;
   id mockFileInfo = OCMClassMock([SNTFileInfo class]);
   OCMExpect([mockFileInfo vnode]).andReturn(vnode);
 
-  SNTCompilerController *cc = [[SNTCompilerController alloc] init];
+  SNTCompilerController* cc = [[SNTCompilerController alloc] init];
   [cc saveFakeDecision:mockFileInfo];
 
   XCTAssertTrue(OCMVerifyAll(self.mockDecisionCache), "Unable to verify all expectations");
@@ -148,7 +186,7 @@ static const pid_t PID_MAX = 99999;
 
   OCMExpect([self.mockDecisionCache forgetCachedDecisionForVnode:vnode]);
 
-  SNTCompilerController *cc = [[SNTCompilerController alloc] init];
+  SNTCompilerController* cc = [[SNTCompilerController alloc] init];
   [cc removeFakeDecision:mockFileInfo];
 
   XCTAssertTrue(OCMVerifyAll(self.mockDecisionCache), "Unable to verify all expectations");
@@ -168,7 +206,7 @@ static const pid_t PID_MAX = 99999;
   auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
   mockESApi->SetExpectationsRetainReleaseMessage();
 
-  SNTCompilerController *cc = [[SNTCompilerController alloc] init];
+  SNTCompilerController* cc = [[SNTCompilerController alloc] init];
 
   // Mark a process as a compiler for use with these tests.
   [cc setProcess:compilerTok isCompiler:true];
@@ -191,6 +229,11 @@ static const pid_t PID_MAX = 99999;
     Message msg(mockESApi, &esMsg);
     XCTAssertFalse([cc handleEvent:msg withLogger:nullptr]);
   }
+  {
+    esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_CLONE, &notCompilerProc);
+    Message msg(mockESApi, &esMsg);
+    XCTAssertFalse([cc handleEvent:msg withLogger:nullptr]);
+  }
 
   // Ensure compiler process events are only handled with non-ignored paths
   {
@@ -202,6 +245,12 @@ static const pid_t PID_MAX = 99999;
   {
     esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_RENAME, &compilerProc);
     esMsg.event.rename.source = &ignoredFile;
+    Message msg(mockESApi, &esMsg);
+    XCTAssertFalse([cc handleEvent:msg withLogger:nullptr]);
+  }
+  {
+    esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_CLONE, &compilerProc);
+    esMsg.event.clone.source = &ignoredFile;
     Message msg(mockESApi, &esMsg);
     XCTAssertFalse([cc handleEvent:msg withLogger:nullptr]);
   }
@@ -236,7 +285,7 @@ static const pid_t PID_MAX = 99999;
 
     OCMExpect([mockCompilerController
                   createTransitiveRule:msg
-                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo *fi) {
+                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo* fi) {
                                   return fi.vnode.fsid == normalFile.stat.st_dev &&
                                          fi.vnode.fileid == normalFile.stat.st_ino;
                                 }]
@@ -265,7 +314,7 @@ static const pid_t PID_MAX = 99999;
 
     OCMExpect([mockCompilerController
                   createTransitiveRule:msg
-                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo *fi) {
+                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo* fi) {
                                   return fi.vnode.fsid == normalFile.stat.st_dev &&
                                          fi.vnode.fileid == normalFile.stat.st_ino;
                                 }]
@@ -303,7 +352,7 @@ static const pid_t PID_MAX = 99999;
 
     OCMExpect([mockCompilerController
                   createTransitiveRule:msg
-                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo *fi) {
+                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo* fi) {
                                   return fi.vnode.fsid == destFile.stat.st_dev &&
                                          fi.vnode.fileid == destFile.stat.st_ino;
                                 }]
@@ -327,7 +376,7 @@ static const pid_t PID_MAX = 99999;
     esMsg.event.rename.destination.new_path.dir = &destDir;
     esMsg.event.rename.destination.new_path.filename = destFilename;
     Message msg(mockESApi, &esMsg);
-    NSString *expectedTarget =
+    NSString* expectedTarget =
         [NSString stringWithFormat:@"%s/%s", destDir.path.data, destFilename.data];
 
     struct stat sbNewFile;
@@ -349,7 +398,80 @@ static const pid_t PID_MAX = 99999;
 
     OCMExpect([mockCompilerController
                   createTransitiveRule:msg
-                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo *fi) {
+                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo* fi) {
+                                  return fi.vnode.fsid == sbNewFile.st_dev &&
+                                         fi.vnode.fileid == sbNewFile.st_ino;
+                                }]
+                                logger:nullptr])
+        .ignoringNonObjectArgs();
+
+    XCTAssertTrue([cc handleEvent:msg withLogger:nullptr]);
+
+    XCTAssertTrue(OCMVerifyAll(mockCompilerController), "Unable to verify all expectations");
+    [mockCompilerController stopMocking];
+    [mockFileInfo stopMocking];
+  }
+  // Ensure transitive rules are created for CLONE events from the source path
+  {
+    esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_CLONE, &compilerProc);
+    esMsg.event.clone.source = &normalFile;
+    Message msg(mockESApi, &esMsg);
+
+    id mockCompilerController = OCMPartialMock(cc);
+    id mockFileInfo = OCMClassMock([SNTFileInfo class]);
+    OCMStub([mockFileInfo alloc]).andReturn(mockFileInfo);
+    OCMStub([mockFileInfo initWithEndpointSecurityFile:&normalFile error:[OCMArg anyObjectRef]])
+        .ignoringNonObjectArgs()
+        .andReturn(mockFileInfo);
+    OCMStub([mockFileInfo vnode]).andReturn(vnodeNormal);
+
+    OCMExpect([mockCompilerController
+                  createTransitiveRule:msg
+                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo* fi) {
+                                  return fi.vnode.fsid == normalFile.stat.st_dev &&
+                                         fi.vnode.fileid == normalFile.stat.st_ino;
+                                }]
+                                logger:nullptr])
+        .ignoringNonObjectArgs();
+
+    XCTAssertTrue([cc handleEvent:msg withLogger:nullptr]);
+
+    XCTAssertTrue(OCMVerifyAll(mockCompilerController), "Unable to verify all expectations");
+    [mockCompilerController stopMocking];
+    [mockFileInfo stopMocking];
+  }
+  // Ensure transitive rules are created for CLONE events from the target path as a fallback
+  {
+    es_file_t targetDir = MakeESFile("/usr/bin", MakeStat(1000));
+    es_string_token_t targetName = MakeESStringToken("true");
+    esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_CLONE, &compilerProc);
+    esMsg.event.clone.source = &normalFile;
+    esMsg.event.clone.target_dir = &targetDir;
+    esMsg.event.clone.target_name = targetName;
+    Message msg(mockESApi, &esMsg);
+    NSString* expectedTarget =
+        [NSString stringWithFormat:@"%s/%s", targetDir.path.data, targetName.data];
+
+    struct stat sbNewFile;
+    XCTAssertEqual(stat("/usr/bin/true", &sbNewFile), 0);
+    SantaVnode vnodeDest = SantaVnode::VnodeForFile(sbNewFile);
+
+    id mockCompilerController = OCMPartialMock(cc);
+    id mockFileInfo = OCMClassMock([SNTFileInfo class]);
+    OCMStub([mockFileInfo alloc]).andReturn(mockFileInfo);
+    OCMStub([mockFileInfo vnode]).andReturn(vnodeDest);
+
+    // Return nil the first time when the source path is looked up
+    OCMExpect([mockFileInfo initWithEndpointSecurityFile:&normalFile error:[OCMArg anyObjectRef]])
+        .ignoringNonObjectArgs()
+        .andReturn(nil);
+    OCMExpect([mockFileInfo initWithPath:expectedTarget error:[OCMArg anyObjectRef]])
+        .ignoringNonObjectArgs()
+        .andReturn(mockFileInfo);
+
+    OCMExpect([mockCompilerController
+                  createTransitiveRule:msg
+                                target:[OCMArg checkWithBlock:^BOOL(SNTFileInfo* fi) {
                                   return fi.vnode.fsid == sbNewFile.st_dev &&
                                          fi.vnode.fileid == sbNewFile.st_ino;
                                 }]

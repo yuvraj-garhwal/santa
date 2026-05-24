@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,53 +12,53 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
+#ifndef SANTA_SANTAD_TEMPORARYMONITORMODE_H
+#define SANTA_SANTAD_TEMPORARYMONITORMODE_H
+
 #include <memory>
 #include <optional>
 
 #include "Source/common/PassKey.h"
-#include "Source/common/SNTConfigurator.h"
+#import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTKVOManager.h"
-#include "Source/common/SNTModeTransition.h"
+#import "Source/common/SNTModeTransition.h"
 #import "Source/common/SNTStoredTemporaryMonitorModeAuditEvent.h"
 #include "Source/common/Timer.h"
 #import "Source/santad/SNTNotificationQueue.h"
 #include "absl/synchronization/mutex.h"
 
-#ifndef SANTA__SANTAD__TEMPORARYMONITORMODE_H
-#define SANTA__SANTAD__TEMPORARYMONITORMODE_H
-
-extern NSString *const kStateTempMonitorModeBootUUIDKey;
-extern NSString *const kStateTempMonitorModeDeadlineKey;
-extern NSString *const kStateTempMonitorModeSavedSyncURLKey;
-extern NSString *const kStateTempMonitorModeSessionUUIDKey;
+extern NSString* const kStateTempMonitorModeBootUUIDKey;
+extern NSString* const kStateTempMonitorModeDeadlineKey;
+extern NSString* const kStateTempMonitorModeSavedSyncURLKey;
+extern NSString* const kStateTempMonitorModeSessionUUIDKey;
 
 namespace santa {
 
 class TemporaryMonitorMode : public Timer<TemporaryMonitorMode>,
                              public PassKey<TemporaryMonitorMode> {
  public:
-  using HandleAuditEventBlock = void (^)(SNTStoredTemporaryMonitorModeAuditEvent *);
+  using HandleAuditEventBlock = void (^)(SNTStoredTemporaryMonitorModeAuditEvent*);
 
   // Factory
   static std::shared_ptr<TemporaryMonitorMode> Create(
-      SNTConfigurator *configurator, SNTNotificationQueue *notification_queue,
+      SNTConfigurator* configurator, SNTNotificationQueue* notification_queue,
       HandleAuditEventBlock handle_audit_event_block);
 
   // Construction and setup require a PassKey, can only be used internally.
-  TemporaryMonitorMode(PassKey, SNTConfigurator *configurator,
-                       SNTNotificationQueue *notification_queue,
+  TemporaryMonitorMode(PassKey, SNTConfigurator* configurator,
+                       SNTNotificationQueue* notification_queue,
                        HandleAuditEventBlock handle_audit_event_block);
-  void SetupFromState(PassKey, NSDictionary *tmm);
+  void SetupFromState(PassKey, NSDictionary* tmm);
 
   // No moves, no copies
-  TemporaryMonitorMode(TemporaryMonitorMode &&other) = delete;
-  TemporaryMonitorMode &operator=(TemporaryMonitorMode &&rhs) = delete;
-  TemporaryMonitorMode(const TemporaryMonitorMode &other) = delete;
-  TemporaryMonitorMode &operator=(const TemporaryMonitorMode &other) = delete;
+  TemporaryMonitorMode(TemporaryMonitorMode&& other) = delete;
+  TemporaryMonitorMode& operator=(TemporaryMonitorMode&& rhs) = delete;
+  TemporaryMonitorMode(const TemporaryMonitorMode& other) = delete;
+  TemporaryMonitorMode& operator=(const TemporaryMonitorMode& other) = delete;
 
   // Enter Monitor Mode temporarily for the requested duration.
   // Returns the actual number of minutes allowed, or 0 if error.
-  uint32_t RequestMinutes(NSNumber *requested_duration, NSError **err);
+  uint32_t RequestMinutes(NSNumber* requested_duration, NSError** err);
 
   // Cancel an existing temporary Monitor Mode session.
   // Return true if a session was active, otherwise false.
@@ -76,7 +76,7 @@ class TemporaryMonitorMode : public Timer<TemporaryMonitorMode>,
   // Return whether temporary monitor mode is available: a policy is set,
   // the sync domain is pinned and the current client mode can transition.
   // When returning false, the optional err parameter may be populated.
-  bool Available(NSError **err);
+  bool Available(NSError** err);
 
   // If a temporary Monitor Mode session is active, return the number of
   // of seconds remaining. Otherwise nullopt.
@@ -85,7 +85,7 @@ class TemporaryMonitorMode : public Timer<TemporaryMonitorMode>,
 
   // If the mode transition was authorization was revoked, immediate cancel
   // any existing session. The configurator sync settings are also updated.
-  void NewModeTransitionReceived(SNTModeTransition *mode_transition);
+  void NewModeTransitionReceived(SNTModeTransition* mode_transition);
 
   friend class TemporaryMonitorModePeer;
 
@@ -96,9 +96,9 @@ class TemporaryMonitorMode : public Timer<TemporaryMonitorMode>,
 
   bool BeginLocked(uint32_t seconds, bool gen_uuid_on_start) ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock_);
   bool EndLocked() ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock_);
-  uint64_t GetSecondsRemainingFromInitialStateLocked(NSDictionary *tmm,
-                                                     NSString *currentBootSessionUUID,
-                                                     NSURL *syncURL)
+  uint64_t GetSecondsRemainingFromInitialStateLocked(NSDictionary* tmm,
+                                                     NSString* currentBootSessionUUID,
+                                                     NSURL* syncURL)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock_);
   bool RevokeLocked(SNTTemporaryMonitorModeLeaveReason reason) ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
@@ -109,14 +109,14 @@ class TemporaryMonitorMode : public Timer<TemporaryMonitorMode>,
 
   mutable absl::Mutex lock_;
 
-  SNTConfigurator *configurator_;
-  SNTNotificationQueue *notification_queue_;
+  SNTConfigurator* configurator_;
+  SNTNotificationQueue* notification_queue_;
   HandleAuditEventBlock handle_audit_event_block_;
   uint64_t deadline_ ABSL_GUARDED_BY(lock_);
-  NSUUID *current_uuid_ ABSL_GUARDED_BY(lock_);
-  NSArray<SNTKVOManager *> *kvo_;
+  NSUUID* current_uuid_ ABSL_GUARDED_BY(lock_);
+  NSArray<SNTKVOManager*>* kvo_;
 };
 
 }  // namespace santa
 
-#endif  // SANTA__SANTAD__TEMPORARYMONITORMODE_H
+#endif  // SANTA_SANTAD_TEMPORARYMONITORMODE_H

@@ -1,3 +1,6 @@
+/* Block reason suffix for rules that require a seatbelt sandbox ancestor */
+" (requires running under santactl sandbox)" = " (Ausführung unter santactl sandbox erforderlich)";
+
 /* Notification message shown when a known app has been unblocked */
 "%@ can now be run" = "%@ kann nun ausgeführt werden";
 
@@ -34,14 +37,32 @@
 /* No comment provided by engineer. */
 "Binary Path" = "Binärer Pfad";
 
+/* Block reason for binary rule match */
+"Binary rule" = "Binärregel";
+
+/* No comment provided by engineer. */
+"Block Reason" = "Blockierungsgrund";
+
+/* Block reason for blocked path regex match */
+"Blocked path regex" = "Blockierter Pfad-Regex";
+
 /* No comment provided by engineer. */
 "Bundle Hash" = "Bundle-Hash";
 
 /* Cancel button title */
 "Cancel" = "Abbrechen";
 
+/* Block reason for CDHash rule match */
+"CDHash rule" = "CDHash-Regel";
+
+/* Block reason for CEL fallback rule match */
+"CEL fallback rule" = "CEL-Fallback-Regel";
+
 /* No comment provided by engineer. */
 "CDHash" = "CDHash";
+
+/* Block reason for certificate rule match */
+"Certificate rule" = "Zertifikatsregel";
 
 /* No comment provided by engineer. */
 "Clean Sync" = "Synchronisierung bereinigen";
@@ -86,10 +107,16 @@
 "FS Type" = "FS-Typ";
 
 /* No comment provided by engineer. */
-"Label after time period picker" = "\U2800";
+"Label after time period picker (application)" = "\U2800";
 
 /* No comment provided by engineer. */
-"Label before time period picker" = "Benachrichtigungen für diese Applikation unterdrücken für ";
+"Label after time period picker (mount)" = "\U2800";
+
+/* No comment provided by engineer. */
+"Label before time period picker (application)" = "Benachrichtigungen für diese Applikation unterdrücken für ";
+
+/* No comment provided by engineer. */
+"Label before time period picker (mount)" = "Benachrichtigungen für diesen Mount unterdrücken für ";
 
 /* Label shown before company branding */
 "Managed by:" = "Verwaltet von:";
@@ -103,6 +130,9 @@
 /* No comment provided by engineer. */
 "Network Share" = "Netzwerkfreigabe";
 
+/* Block reason when no rule matched in lockdown mode */
+"No matching rule" = "Keine passende Regel";
+
 /* Default text for Open button */
 "Open..." = "Öffnen...";
 
@@ -114,6 +144,9 @@
 
 /* No comment provided by engineer. */
 "Path Accessed" = "Zugriffspfad";
+
+/* Block reason when file path exceeds maximum length */
+"Path too long" = "Pfad zu lang";
 
 /* No comment provided by engineer. */
 "Publisher" = "Herausgeber";
@@ -150,6 +183,9 @@
 
 /* No comment provided by engineer. */
 "Signed" = "Signiert";
+
+/* Block reason for Signing ID rule match */
+"Signing ID rule" = "Signing-ID-Regel";
 
 /* No comment provided by engineer. */
 "Signing ID" = "Signing ID";
@@ -190,6 +226,9 @@
 /* Client mode change: STANDALONE */
 "Switching into Standalone mode" = "Umschalten in den Standalone-Modus";
 
+/* Block reason for Team ID rule match */
+"Team ID rule" = "Team-ID-Regel";
+
 /* No comment provided by engineer. */
 "Team ID" = "Team-ID";
 
@@ -202,14 +241,17 @@
 /* The default message to show the user when a program requires TouchID/password */
 "The following application requires authorization before it can be used" = "Die folgende Anwendung erfordert eine Autorisierung, bevor sie verwendet werden kann";
 
-/* The default message to show the user when a USB device is blocked from mounting */
+/* The default message to show the user when a Removable Media (e.g. USB device) is blocked from mounting */
 "The following device has been blocked from mounting" = "Das Mounten des folgenden Geräts wurde blockiert";
 
-/* The default message to show the user when a USB device is remounted with reduced permissions */
+/* The default message to show the user when a Removable Media (e.g. USB device) is remounted with reduced permissions */
 "The following device has been remounted with reduced permissions" = "Das folgende Gerät wurde mit reduzierten Berechtigungen gemountet";
 
 /* The default message to show the user when a network share mount is blocked */
 "The following network share has been blocked from mounting" = "Das Mounten der folgenden Netzwerkfreigabe wurde blockiert";
+
+/* Block reason when decision state is unrecognized */
+"Unknown" = "Unbekannt";
 
 /* No comment provided by engineer. */
 "unknown" = "unbekannt";
@@ -219,3 +261,6 @@
 
 /* No comment provided by engineer. */
 "Version **%@**" = "Version **%@**";
+
+/* Version in About view for Lite edition */
+"Version **%@** (Lite)" = "Version **%@** (Lite)";

@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -28,22 +28,11 @@
 ///  sync server.
 ///
 @protocol SNTSyncServiceXPC
-- (void)postEventsToSyncServer:(NSArray<SNTStoredEvent *> *)events reply:(void (^)(BOOL))reply;
-- (void)postBundleEventToSyncServer:(SNTStoredExecutionEvent *)event
+- (void)postEventsToSyncServer:(NSArray<SNTStoredEvent*>*)events reply:(void (^)(BOOL))reply;
+- (void)postBundleEventToSyncServer:(SNTStoredExecutionEvent*)event
                               reply:(void (^)(SNTBundleEventAction))reply;
 - (void)pushNotificationStatus:(void (^)(SNTPushNotificationStatus))reply;
-- (void)pushNotificationServerAddress:(void (^)(NSString *))reply;
-
-// Array of telemetry files to export. Files will be exported as a single stream to the destination
-// provided in the config. The streamed files will be listed under the the provided file name. The
-// total size, in bytes, of all files must be provided. The reply block responds YES if all files
-// were exported, and NO if any failures occurred.
-- (void)exportTelemetryFiles:(NSArray<NSFileHandle *> *)fds
-                    fileName:(NSString *)fileName
-                   totalSize:(NSUInteger)totalSize
-                 contentType:(NSString *)contentType
-                      config:(SNTExportConfiguration *)config
-                       reply:(void (^)(BOOL))reply;
+- (void)pushNotificationServerAddress:(void (^)(NSString*))reply;
 
 // The syncservice regularly syncs with a configured sync server. Use this method to sync out of
 // band. The syncservice ensures syncs do not run concurrently.
@@ -58,14 +47,28 @@
 //
 // Pass true to isClean to perform a clean sync, defaults to false.
 //
-- (void)syncWithLogListener:(NSXPCListenerEndpoint *)logListener
+- (void)syncWithLogListener:(NSXPCListenerEndpoint*)logListener
                    syncType:(SNTSyncType)syncType
                       reply:(void (^)(SNTSyncStatusType))reply;
+
+// Publish metrics to the sync server. The metrics dictionary is the output of SNTMetricSet export.
+- (void)publishMetrics:(NSDictionary*)metrics reply:(void (^)(BOOL))reply;
 
 // Spindown the syncservice. The syncservice will not automatically start back up.
 // A new connection to the syncservice will bring it back up. This allows us to avoid running
 // the syncservice needlessly when there is no configured sync server.
 - (void)spindown;
+
+// Force the push notification client to reconnect immediately.
+// Use this when external conditions have changed (e.g., network interface reset by content filter)
+// and you want to reconnect without waiting for the normal retry backoff.
+- (void)pushNotificationReconnect;
+
+// Check sync server connectivity by making a preflight test request using the syncservice's
+// existing session configuration (auth, certs, headers, proxy). Returns the HTTP status code
+// and a human-readable description. Status 0 indicates a connection error.
+- (void)checkSyncServerStatus:(NSXPCListenerEndpoint*)logListener
+                        reply:(void (^)(NSInteger statusCode, NSString* description))reply;
 
 @end
 
@@ -75,18 +78,18 @@
 ///  Returns an initialized NSXPCInterface for the SNTSyncServiceXPC protocol.
 ///  Ensures any methods that accept custom classes as arguments are set-up before returning.
 ///
-+ (NSXPCInterface *)syncServiceInterface;
++ (NSXPCInterface*)syncServiceInterface;
 
 ///
 ///  Returns the MachService ID for this service.
 ///
-+ (NSString *)serviceID;
++ (NSString*)serviceID;
 
 ///
 ///  Retrieve a pre-configured MOLXPCConnection for communicating with syncservice.
 ///  Connections just needs any handlers set and then can be resumed and used.
 ///
-+ (MOLXPCConnection *)configuredConnection;
++ (MOLXPCConnection*)configuredConnection;
 
 @end
 
@@ -95,5 +98,5 @@
 ///  the syncservice during a user initiated sync.
 ///
 @protocol SNTSyncServiceLogReceiverXPC
-- (void)didReceiveLog:(NSString *)log withType:(os_log_type_t)logType;
+- (void)didReceiveLog:(NSString*)log withType:(os_log_type_t)logType;
 @end

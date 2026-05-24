@@ -26,12 +26,13 @@
 #import "Source/common/MOLCertificate.h"
 #import "Source/common/MOLCodesignChecker.h"
 #import "Source/common/SNTCachedDecision.h"
+#import "Source/common/SNTFileInfo.h"
 #include "Source/common/TestUtils.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/common/faa/WatchItemPolicy.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
 #include "Source/santad/EventProviders/MockFAAPolicyProcessor.h"
-#include "Source/santad/SNTDecisionCache.h"
+#import "Source/santad/SNTDecisionCache.h"
 
 using santa::FAAPolicyProcessor;
 using santa::Message;
@@ -49,7 +50,7 @@ extern bool ShouldLogDecision(FileAccessPolicyDecision decision);
 }  // namespace santa
 
 // Helper to reset a policy to an empty state
-static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
+static void ClearWatchItemPolicyProcess(WatchItemProcess& proc) {
   proc.binary_path = "";
   proc.UnsafeUpdateSigningId("");
   proc.team_id = "";
@@ -79,7 +80,8 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
 }
 
 - (void)tearDown {
-  [self.dcMock stopMocking];
+  [self.mockConfigurator stopMocking];
+  [self.cscMock stopMocking];
   [self.dcMock stopMocking];
 
   [super tearDown];
@@ -95,7 +97,7 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
       {FileAccessPolicyDecision::kAllowedAuditOnly, ES_AUTH_RESULT_ALLOW},
   };
 
-  for (const auto &kv : policyDecisionToAuthResult) {
+  for (const auto& kv : policyDecisionToAuthResult) {
     XCTAssertEqual(santa::FileAccessPolicyDecisionToESAuthResult(kv.first), kv.second);
   }
 
@@ -113,7 +115,7 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
       {(FileAccessPolicyDecision)123, false},
   };
 
-  for (const auto &kv : policyDecisionToShouldLog) {
+  for (const auto& kv : policyDecisionToShouldLog) {
     XCTAssertEqual(santa::ShouldLogDecision(kv.first), kv.second);
   }
 }
@@ -129,7 +131,7 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
       {(FileAccessPolicyDecision)123, false},
   };
 
-  for (const auto &kv : policyDecisionToIsBlockDecision) {
+  for (const auto& kv : policyDecisionToIsBlockDecision) {
     XCTAssertEqual(santa::IsBlockDecision(kv.first), kv.second);
   }
 }
@@ -158,17 +160,17 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
            FileAccessPolicyDecision::kAllowedAuditOnly},
 
           // Override action: Disable - Always changes the decision to be no policy applied
-          {{FileAccessPolicyDecision::kAllowed, SNTOverrideFileAccessActionDiable},
+          {{FileAccessPolicyDecision::kAllowed, SNTOverrideFileAccessActionDisable},
            FileAccessPolicyDecision::kNoPolicy},
-          {{FileAccessPolicyDecision::kDenied, SNTOverrideFileAccessActionDiable},
+          {{FileAccessPolicyDecision::kDenied, SNTOverrideFileAccessActionDisable},
            FileAccessPolicyDecision::kNoPolicy},
-          {{FileAccessPolicyDecision::kAllowedReadAccess, SNTOverrideFileAccessActionDiable},
+          {{FileAccessPolicyDecision::kAllowedReadAccess, SNTOverrideFileAccessActionDisable},
            FileAccessPolicyDecision::kNoPolicy},
-          {{FileAccessPolicyDecision::kAllowedAuditOnly, SNTOverrideFileAccessActionDiable},
+          {{FileAccessPolicyDecision::kAllowedAuditOnly, SNTOverrideFileAccessActionDisable},
            FileAccessPolicyDecision::kNoPolicy},
   };
 
-  for (const auto &kv : decisionAndOverrideToDecision) {
+  for (const auto& kv : decisionAndOverrideToDecision) {
     XCTAssertEqual(santa::ApplyOverrideToDecision(kv.first.first, kv.first.second), kv.second);
   }
 
@@ -201,13 +203,13 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   mockESApi->SetExpectationsRetainReleaseMessage();
 
   auto policy = std::make_shared<santa::WatchItemPolicyBase>("foo_policy", "ver", "/foo");
-  Message::PathTarget target = {.path = "/some/random/path", .is_readable = true};
+  Message::PathTarget target = {.path = std::string_view("/some/random/path"), .is_readable = true};
 
   MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
                                             nil, nil);
 
   EXPECT_CALL(faaPolicyProcessor, PolicyAllowsReadsForTarget)
-      .WillRepeatedly([&faaPolicyProcessor](const Message &msg, const Message::PathTarget &target,
+      .WillRepeatedly([&faaPolicyProcessor](const Message& msg, const Message::PathTarget& target,
                                             std::shared_ptr<santa::WatchItemPolicyBase> policy) {
         return faaPolicyProcessor.PolicyAllowsReadsForTargetWrapper(msg, target, policy);
       });
@@ -286,7 +288,7 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
       ES_EVENT_TYPE_AUTH_RENAME, ES_EVENT_TYPE_AUTH_TRUNCATE,     ES_EVENT_TYPE_AUTH_UNLINK,
   };
 
-  for (const auto &event : eventTypes) {
+  for (const auto& event : eventTypes) {
     esMsg.event_type = event;
     Message msg(mockESApi, &esMsg);
     XCTAssertEqual(faaPolicyProcessor.PolicyAllowsReadsForTarget(msg, target, policy), false);
@@ -294,7 +296,7 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
 }
 
 - (void)testApplyPolicy {
-  const char *instigatingPath = "/path/to/proc";
+  const char* instigatingPath = "/path/to/proc";
   WatchItemProcess policyProc(instigatingPath, "", "", {}, "", false);
   es_file_t esFile = MakeESFile(instigatingPath);
   es_process_t esProc = MakeESProcess(&esFile);
@@ -308,19 +310,19 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   EXPECT_CALL(faaPolicyProcessor, PolicyAllowsReadsForTarget)
       .WillRepeatedly(testing::Return(false));
 
-  Message::PathTarget target = {.path = "/some/random/path", .is_readable = true};
+  Message::PathTarget target = {.path = std::string_view("/some/random/path"), .is_readable = true};
 
   dispatch_semaphore_t sema = dispatch_semaphore_create(0);
 
   // If no policy exists, the operation is allowed
   {
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, std::nullopt,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return false;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, std::nullopt,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return false;
+            }),
         FileAccessPolicyDecision::kNoPolicy);
     XCTAssertSemaFalse(sema, "Semaphore should never have been signaled");
   }
@@ -335,12 +337,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
     OCMExpect([self.mockConfigurator enableBadSignatureProtection]).andReturn(YES);
     esMsg.process->codesigning_flags = CS_SIGNED;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return false;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return false;
+            }),
         FileAccessPolicyDecision::kDeniedInvalidSignature);
     XCTAssertSemaFalse(sema, "Semaphore should never have been signaled");
   }
@@ -352,12 +354,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
     OCMExpect([self.mockConfigurator enableBadSignatureProtection]).andReturn(NO);
     esMsg.process->codesigning_flags = CS_SIGNED;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return true;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return true;
+            }),
         FileAccessPolicyDecision::kAllowed);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -369,12 +371,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   {
     policy->audit_only = false;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return false;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return false;
+            }),
         FileAccessPolicyDecision::kDenied);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -383,12 +385,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   {
     policy->audit_only = true;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return false;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return false;
+            }),
         FileAccessPolicyDecision::kAllowedAuditOnly);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -402,12 +404,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   {
     policy->audit_only = false;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return false;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return false;
+            }),
         FileAccessPolicyDecision::kAllowed);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -421,12 +423,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   {
     policy->audit_only = false;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return false;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return false;
+            }),
         FileAccessPolicyDecision::kAllowed);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -436,12 +438,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   {
     policy->audit_only = true;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return false;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return false;
+            }),
         FileAccessPolicyDecision::kAllowed);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -451,12 +453,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   {
     policy->audit_only = true;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return true;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return true;
+            }),
         FileAccessPolicyDecision::kAllowedAuditOnly);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -466,12 +468,12 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   {
     policy->audit_only = false;
     XCTAssertEqual(
-        faaPolicyProcessor.ApplyPolicyWrapper(Message(mockESApi, &esMsg), target, optionalPolicy,
-                                              ^bool(const santa::WatchItemPolicyBase &,
-                                                    const Message::PathTarget &, const Message &) {
-                                                dispatch_semaphore_signal(sema);
-                                                return true;
-                                              }),
+        faaPolicyProcessor.ApplyPolicyWrapper(
+            Message(mockESApi, &esMsg), target, optionalPolicy,
+            ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+              dispatch_semaphore_signal(sema);
+              return true;
+            }),
         FileAccessPolicyDecision::kDenied);
     XCTAssertSemaTrue(sema, 1, "CheckIfPolicyMatchesBlock was never called");
   }
@@ -479,21 +481,92 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
 }
 
+- (void)testProcessTargetAndPolicyTruncated {
+  es_file_t esFile = MakeESFile("/proc/instigator");
+  es_process_t esProc = MakeESProcess(&esFile);
+  esProc.codesigning_flags = CS_SIGNED | CS_VALID;
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &esProc);
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+
+  MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
+                                            nil, nil);
+
+  // Build a Message and force a truncated AUTH_OPEN target.
+  es_file_t truncFile = MakeESFile("/very/long/path/that/was/truncated");
+  truncFile.path_truncated = true;
+  esMsg.event.open.file = &truncFile;
+  esMsg.event.open.fflag = FWRITE;
+  Message msg(mockESApi, &esMsg);
+
+  // Sanity: the message reports one truncated path target.
+  std::vector<Message::PathTarget> targets = msg.PathTargets();
+  XCTAssertEqual(targets.size(), 1);
+  XCTAssertTrue(targets[0].truncated);
+
+  // The matcher block must NEVER be invoked for a truncated target — the
+  // early-return branch bypasses ApplyPolicy entirely.
+  dispatch_semaphore_t matcherSema = dispatch_semaphore_create(0);
+  auto matcher =
+      ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+        dispatch_semaphore_signal(matcherSema);
+        return false;
+      };
+
+  // The denied-block must NEVER be invoked either — telemetry is intentionally
+  // skipped for truncated paths in this design.
+  dispatch_semaphore_t deniedBlockSema = dispatch_semaphore_create(0);
+  SNTFileAccessDeniedBlock deniedBlock =
+      ^(SNTStoredFileAccessEvent*, NSString*, NSString*, NSString*) {
+        dispatch_semaphore_signal(deniedBlockSema);
+      };
+
+  FAAPolicyProcessor::TargetPolicyPair pair{0, std::nullopt};
+
+  // Override = None → kDenied
+  XCTAssertEqual(faaPolicyProcessor.ProcessTargetAndPolicyWrapper(msg, pair, matcher, deniedBlock,
+                                                                  SNTOverrideFileAccessActionNone),
+                 FileAccessPolicyDecision::kDenied);
+  XCTAssertSemaFalse(matcherSema, "Matcher must not be invoked for truncated target");
+  XCTAssertSemaFalse(deniedBlockSema, "Denied block must not be invoked for truncated target");
+
+  // Override = AuditOnly → kAllowedAuditOnly (downgraded by ApplyOverrideToDecision)
+  XCTAssertEqual(faaPolicyProcessor.ProcessTargetAndPolicyWrapper(
+                     msg, pair, matcher, deniedBlock, SNTOverrideFileAccessActionAuditOnly),
+                 FileAccessPolicyDecision::kAllowedAuditOnly);
+  XCTAssertSemaFalse(matcherSema, "Matcher must not be invoked for truncated target");
+  XCTAssertSemaFalse(deniedBlockSema, "Denied block must not be invoked for truncated target");
+
+  // Override = Disable → kNoPolicy (defensive — handler short-circuits earlier in production)
+  XCTAssertEqual(faaPolicyProcessor.ProcessTargetAndPolicyWrapper(
+                     msg, pair, matcher, deniedBlock, SNTOverrideFileAccessActionDisable),
+                 FileAccessPolicyDecision::kNoPolicy);
+  XCTAssertSemaFalse(matcherSema, "Matcher must not be invoked for truncated target");
+  XCTAssertSemaFalse(deniedBlockSema, "Denied block must not be invoked for truncated target");
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
+}
+
 - (void)testGetCertificateHash {
+  // Note: MakeStat() produces a non-regular-file mode, so SNTFileInfo init
+  // fails for these fixtures and step 3 (sync/async rehydrate) is bypassed.
+  // This test exercises the decision-cache hit (step 2) and codesign-fallback
+  // (step 4) paths in isolation.
   es_file_t esFile1 = MakeESFile("foo", MakeStat(100));
   es_file_t esFile2 = MakeESFile("foo", MakeStat(200));
   es_file_t esFile3 = MakeESFile("foo", MakeStat(300));
-  NSString *certHash2 = @"abc123";
-  NSString *certHash3 = @"xyz789";
-  NSString *got;
-  NSString *want;
+  NSString* certHash2 = @"abc123";
+  NSString* certHash3 = @"xyz789";
+  NSString* got;
+  NSString* want;
   id certMock = OCMClassMock([MOLCertificate class]);
 
   MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
                                             nil, nil);
 
   EXPECT_CALL(faaPolicyProcessor, GetCertificateHash)
-      .WillRepeatedly([&faaPolicyProcessor](const es_file_t *es_file) {
+      .WillRepeatedly([&faaPolicyProcessor](const es_file_t* es_file) {
         return faaPolicyProcessor.GetCertificateHashWrapper(es_file);
       });
 
@@ -544,7 +617,7 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   //
   // Test 3 - Not in local cache, but is in decision cache
   //
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
   cd.certSHA256 = certHash3;
   OCMExpect([self.dcMock cachedDecisionForFile:esFile3.stat]).ignoringNonObjectArgs().andReturn(cd);
 
@@ -560,10 +633,39 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   [certMock stopMocking];
 }
 
+- (void)testGetCertificateHashDecisionCacheHitPrimesLocalCache {
+  es_file_t esFile = MakeESFile("foo", MakeStat(100));
+  NSString* certHash = @"deadbeef";
+
+  MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
+                                            nil, nil);
+
+  EXPECT_CALL(faaPolicyProcessor, GetCertificateHash)
+      .WillRepeatedly([&faaPolicyProcessor](const es_file_t* es_file) {
+        return faaPolicyProcessor.GetCertificateHashWrapper(es_file);
+      });
+
+  // Decision cache returns a cd with certSHA256 already populated.
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.certSHA256 = certHash;
+  OCMExpect([self.dcMock cachedDecisionForFile:esFile.stat]).ignoringNonObjectArgs().andReturn(cd);
+
+  // MOLCodesignChecker must NOT be allocated — the decision-cache hit
+  // should short-circuit the lookup.
+  OCMReject([self.cscMock initWithBinaryPath:OCMOCK_ANY]);
+
+  XCTAssertEqualObjects(faaPolicyProcessor.GetCertificateHash(&esFile), certHash);
+
+  // Second call should hit cert_hash_cache_ — no second decision-cache lookup
+  // (we did not add another OCMExpect for cachedDecisionForFile:).
+  XCTAssertEqualObjects(faaPolicyProcessor.GetCertificateHash(&esFile), certHash);
+  XCTAssertTrue(OCMVerifyAll(self.dcMock));
+}
+
 - (void)testPolicyMatchesProcess {
-  const char *instigatingCertHash = "abc123";
-  const char *teamId = "myvalidtid";
-  const char *signingId = "com.northpolesec.test";
+  const char* instigatingCertHash = "abc123";
+  const char* teamId = "myvalidtid";
+  const char* signingId = "com.northpolesec.test";
   std::vector<uint8_t> cdhashBytes(CS_CDHASH_LEN);
   std::fill(cdhashBytes.begin(), cdhashBytes.end(), 0xAA);
   es_file_t esFile = MakeESFile("foo");
@@ -574,15 +676,15 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
   esProc.is_platform_binary = true;
   std::memcpy(esProc.cdhash, cdhashBytes.data(), sizeof(esProc.cdhash));
 
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
   cd.certSHA256 = @(instigatingCertHash);
 
   MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
                                             nil, nil);
 
   EXPECT_CALL(faaPolicyProcessor, PolicyMatchesProcess)
-      .WillRepeatedly([&faaPolicyProcessor](const WatchItemProcess &policy_proc,
-                                            const es_process_t *es_proc) {
+      .WillRepeatedly([&faaPolicyProcessor](const WatchItemProcess& policy_proc,
+                                            const es_process_t* es_proc) {
         return faaPolicyProcessor.FAAPolicyProcessor::PolicyMatchesProcess(policy_proc, es_proc);
       });
 
@@ -737,6 +839,238 @@ static void ClearWatchItemPolicyProcess(WatchItemProcess &proc) {
     policyProc.team_id = "myvalidtid";
     XCTAssertFalse(faaPolicyProcessor.PolicyMatchesProcess(policyProc, &esProc));
   }
+}
+
+- (void)testProcessTargetAndPolicyTriggersRehydrateOnCacheMiss {
+  es_file_t esFile = MakeESFile("/proc/instigator");
+  esFile.stat = MakeStat();
+  esFile.stat.st_size = 1024;
+  es_process_t esProc = MakeESProcess(&esFile);
+  esProc.codesigning_flags = CS_SIGNED | CS_VALID;
+  // Provide non-null string tokens to avoid null-cstring crashes in StringTokenToNSString.
+  esProc.team_id = MakeESStringToken("");
+  esProc.signing_id = MakeESStringToken("");
+
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &esProc);
+  es_file_t targetFile = MakeESFile("/etc/hosts");
+  esMsg.event.open.file = &targetFile;
+  esMsg.event.open.fflag = FWRITE;
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  Message msg(mockESApi, &esMsg);
+
+  // Populate path_targets_ so PathTargetAtIndex(0) is valid.
+  std::vector<Message::PathTarget> targets = msg.PathTargets();
+  XCTAssertEqual(targets.size(), 1);
+
+  // Rehydrate produces a known cd.
+  SNTCachedDecision* fakeCd = [[SNTCachedDecision alloc] init];
+  fakeCd.sha256 = @"abc123";
+  OCMExpect([self.dcMock rehydrateAndCacheDecisionForFileInfo:OCMOCK_ANY]).andReturn(fakeCd);
+
+  // Class-mock SNTFileInfo so initWithEndpointSecurityFile:error: returns a
+  // stub with a known fileSize, avoiding any real file I/O. Register the
+  // deswizzle in a teardown block so it runs even if an assertion below bails
+  // mid-test — otherwise the swizzle leaks into subsequent tests.
+  id sntFileInfoMock = OCMClassMock([SNTFileInfo class]);
+  [self addTeardownBlock:^{
+    [sntFileInfoMock stopMocking];
+  }];
+  OCMStub([sntFileInfoMock alloc]).andReturn(sntFileInfoMock);
+  OCMStub([sntFileInfoMock initWithEndpointSecurityFile:(const es_file_t*)[OCMArg anyPointer]
+                                                  error:[OCMArg anyObjectRef]])
+      .andReturn(sntFileInfoMock);
+  OCMStub([sntFileInfoMock fileSize]).andReturn((NSUInteger)1024);
+
+  __block SNTStoredFileAccessEvent* observedEvent;
+  FAAPolicyProcessor::StoreAccessEventBlock storeBlock = ^(SNTStoredFileAccessEvent* event, bool) {
+    observedEvent = event;
+  };
+
+  MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
+                                            nil, storeBlock);
+
+  // Cache miss: GetCachedDecision returns nil so cd.sha256 is nil, triggering rehydrate.
+  EXPECT_CALL(faaPolicyProcessor, GetCachedDecision).WillOnce(testing::Return(nil));
+
+  // ApplyPolicy returns kAllowedAuditOnly so ShouldLogDecision is true and we
+  // enter the block where GetCachedDecision and rehydrate are called.
+  EXPECT_CALL(faaPolicyProcessor, ApplyPolicy)
+      .WillOnce(testing::Return(FileAccessPolicyDecision::kAllowedAuditOnly));
+
+  auto matcher =
+      ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+        return true;
+      };
+  SNTFileAccessDeniedBlock deniedBlock =
+      ^(SNTStoredFileAccessEvent*, NSString*, NSString*, NSString*) {
+      };
+
+  auto policy = std::make_shared<santa::WatchItemPolicyBase>("test-policy", "v1");
+  policy->audit_only = true;
+  FAAPolicyProcessor::TargetPolicyPair pair{0, policy};
+
+  faaPolicyProcessor.ProcessTargetAndPolicyWrapper(msg, pair, matcher, deniedBlock,
+                                                   SNTOverrideFileAccessActionNone);
+
+  XCTAssertNotNil(observedEvent);
+  XCTAssertEqualObjects(observedEvent.process.fileSHA256, @"abc123");
+  XCTAssertTrue(OCMVerifyAll(self.dcMock));
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
+}
+
+- (void)testProcessTargetAndPolicySkipsRehydrateOnCacheHit {
+  es_file_t esFile = MakeESFile("/proc/instigator");
+  esFile.stat = MakeStat();
+  esFile.stat.st_size = 1024;
+  es_process_t esProc = MakeESProcess(&esFile);
+  esProc.codesigning_flags = CS_SIGNED | CS_VALID;
+  // Provide non-null string tokens to avoid null-cstring crashes in StringTokenToNSString.
+  esProc.team_id = MakeESStringToken("");
+  esProc.signing_id = MakeESStringToken("");
+
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &esProc);
+  es_file_t targetFile = MakeESFile("/etc/hosts");
+  esMsg.event.open.file = &targetFile;
+  esMsg.event.open.fflag = FWRITE;
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  Message msg(mockESApi, &esMsg);
+
+  // Populate path_targets_ so PathTargetAtIndex(0) is valid.
+  std::vector<Message::PathTarget> targets = msg.PathTargets();
+  XCTAssertEqual(targets.size(), 1);
+
+  // Cache hit: cachedDecisionForFile: returns a cd with sha256 already populated.
+  SNTCachedDecision* existingCd = [[SNTCachedDecision alloc] init];
+  existingCd.sha256 = @"existing-sha256";
+
+  __block SNTStoredFileAccessEvent* observedEvent;
+  FAAPolicyProcessor::StoreAccessEventBlock storeBlock = ^(SNTStoredFileAccessEvent* event, bool) {
+    observedEvent = event;
+  };
+
+  MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
+                                            nil, storeBlock);
+
+  // Stub GetCachedDecision (the FAA-side wrapper) to return our existing cd.
+  EXPECT_CALL(faaPolicyProcessor, GetCachedDecision(testing::_))
+      .WillOnce(testing::Return(existingCd));
+
+  // ApplyPolicy returns kAllowedAuditOnly so ShouldLogDecision is true.
+  EXPECT_CALL(faaPolicyProcessor, ApplyPolicy)
+      .WillOnce(testing::Return(FileAccessPolicyDecision::kAllowedAuditOnly));
+
+  // Crucial: rehydrateAndCacheDecisionForFileInfo: must NEVER be called on cache hit.
+  // OCMStrictClassMock on self.dcMock ensures any unexpected call fails verification.
+  // We do NOT add an OCMExpect for rehydrateAndCacheDecisionForFileInfo:.
+
+  auto matcher =
+      ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+        return true;
+      };
+  SNTFileAccessDeniedBlock deniedBlock =
+      ^(SNTStoredFileAccessEvent*, NSString*, NSString*, NSString*) {
+      };
+
+  auto policy = std::make_shared<santa::WatchItemPolicyBase>("test-policy", "v1");
+  policy->audit_only = true;
+  FAAPolicyProcessor::TargetPolicyPair pair{0, policy};
+
+  faaPolicyProcessor.ProcessTargetAndPolicyWrapper(msg, pair, matcher, deniedBlock,
+                                                   SNTOverrideFileAccessActionNone);
+
+  XCTAssertNotNil(observedEvent);
+  XCTAssertEqualObjects(observedEvent.process.fileSHA256, @"existing-sha256");
+  XCTAssertTrue(OCMVerifyAll(self.dcMock));
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
+}
+
+// Covers the FAA-side async branch: when the executing binary is larger than
+// kMaxSyncRehydrateBytes we dispatch asyncRehydrateAndCacheDecisionForFileInfo:
+// instead of the sync version, and the current event still emits the
+// "<unknown sha>" placeholder. The sync method isolating this path
+// (testAsyncRehydrateAndCacheDecisionForFileInfo) lives in
+// SNTDecisionCacheTest; this test confirms the FAA wiring picks the right
+// branch.
+- (void)testProcessTargetAndPolicyAsyncRehydrateForLargeBinary {
+  es_file_t esFile = MakeESFile("/proc/instigator");
+  esFile.stat = MakeStat();
+  esFile.stat.st_size = 1024;  // The stat size is irrelevant; SNTFileInfo is stubbed.
+  es_process_t esProc = MakeESProcess(&esFile);
+  esProc.codesigning_flags = CS_SIGNED | CS_VALID;
+  esProc.team_id = MakeESStringToken("");
+  esProc.signing_id = MakeESStringToken("");
+
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &esProc);
+  es_file_t targetFile = MakeESFile("/etc/hosts");
+  esMsg.event.open.file = &targetFile;
+  esMsg.event.open.fflag = FWRITE;
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  Message msg(mockESApi, &esMsg);
+
+  // Populate path_targets_ so PathTargetAtIndex(0) is valid.
+  std::vector<Message::PathTarget> targets = msg.PathTargets();
+  XCTAssertEqual(targets.size(), 1);
+
+  // Async path must fire; sync path must NOT.
+  OCMExpect([self.dcMock asyncRehydrateAndCacheDecisionForFileInfo:OCMOCK_ANY]);
+  OCMReject([self.dcMock rehydrateAndCacheDecisionForFileInfo:OCMOCK_ANY]);
+
+  // Stub SNTFileInfo with a fileSize > kMaxSyncRehydrateBytes (32 MiB) so the
+  // async branch is taken. Register the deswizzle in a teardown block so it
+  // runs even if an assertion below bails mid-test — otherwise the swizzle
+  // leaks into subsequent tests.
+  id sntFileInfoMock = OCMClassMock([SNTFileInfo class]);
+  [self addTeardownBlock:^{
+    [sntFileInfoMock stopMocking];
+  }];
+  OCMStub([sntFileInfoMock alloc]).andReturn(sntFileInfoMock);
+  OCMStub([sntFileInfoMock initWithEndpointSecurityFile:(const es_file_t*)[OCMArg anyPointer]
+                                                  error:[OCMArg anyObjectRef]])
+      .andReturn(sntFileInfoMock);
+  OCMStub([sntFileInfoMock fileSize]).andReturn((NSUInteger)(64 * 1024 * 1024));
+
+  __block SNTStoredFileAccessEvent* observedEvent;
+  FAAPolicyProcessor::StoreAccessEventBlock storeBlock = ^(SNTStoredFileAccessEvent* event, bool) {
+    observedEvent = event;
+  };
+
+  MockFAAPolicyProcessor faaPolicyProcessor(self.dcMock, nullptr, nullptr, nullptr, nullptr, 0, 0,
+                                            nil, storeBlock);
+
+  EXPECT_CALL(faaPolicyProcessor, GetCachedDecision).WillOnce(testing::Return(nil));
+  EXPECT_CALL(faaPolicyProcessor, ApplyPolicy)
+      .WillOnce(testing::Return(FileAccessPolicyDecision::kAllowedAuditOnly));
+
+  auto matcher =
+      ^bool(const santa::WatchItemPolicyBase&, const Message::PathTarget&, const Message&) {
+        return true;
+      };
+  SNTFileAccessDeniedBlock deniedBlock =
+      ^(SNTStoredFileAccessEvent*, NSString*, NSString*, NSString*) {
+      };
+
+  auto policy = std::make_shared<santa::WatchItemPolicyBase>("test-policy", "v1");
+  policy->audit_only = true;
+  FAAPolicyProcessor::TargetPolicyPair pair{0, policy};
+
+  faaPolicyProcessor.ProcessTargetAndPolicyWrapper(msg, pair, matcher, deniedBlock,
+                                                   SNTOverrideFileAccessActionNone);
+
+  // Event still emits the placeholder for this event; the async rehydrate
+  // only warms the cache for future events.
+  XCTAssertNotNil(observedEvent);
+  XCTAssertEqualObjects(observedEvent.process.fileSHA256, @"<unknown sha>");
+  XCTAssertTrue(OCMVerifyAll(self.dcMock));
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
 }
 
 @end

@@ -12,8 +12,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__COMMON__SCOPEDFILE_H
-#define SANTA__COMMON__SCOPEDFILE_H
+#ifndef SANTA_COMMON_SCOPEDFILE_H
+#define SANTA_COMMON_SCOPEDFILE_H
 
 #import <Foundation/Foundation.h>
 #include <unistd.h>
@@ -29,15 +29,15 @@ namespace santa {
 class ScopedFile {
  public:
   static absl::StatusOr<ScopedFile> CreateTemporary(
-      NSString *path_prefix = nil, NSString *filename_template = @"santa_test_XXXXXX") {
+      NSString* path_prefix = nil, NSString* filename_template = @"santa_test_XXXXXX") {
     if (filename_template.length == 0) {
       return absl::FailedPreconditionError("No temp file template provided");
     }
 
-    NSString *path = NSTemporaryDirectory();
+    NSString* path = NSTemporaryDirectory();
     if (path_prefix) {
       path = [path stringByAppendingFormat:@"/%@", path_prefix];
-      NSError *err;
+      NSError* err;
       if (![[NSFileManager defaultManager] createDirectoryAtPath:path
                                      withIntermediateDirectories:YES
                                                       attributes:nil
@@ -48,7 +48,7 @@ class ScopedFile {
 
     path = [path stringByAppendingFormat:@"/%@", filename_template];
 
-    char *mutable_path = strdup(path.UTF8String);
+    char* mutable_path = strdup(path.UTF8String);
     if (!mutable_path) {
       return absl::InternalError("Failed to allocate memory for temp file path");
     }
@@ -78,27 +78,25 @@ class ScopedFile {
     }
   }
 
-  ScopedFile(const ScopedFile &) = delete;
-  ScopedFile &operator=(const ScopedFile &) = delete;
+  ScopedFile(const ScopedFile&) = delete;
+  ScopedFile& operator=(const ScopedFile&) = delete;
 
-  ScopedFile(ScopedFile &&other) {
-    fd_ = other.fd_;
-    other.fd_ = -1;
-  }
+  ScopedFile(ScopedFile&& other) : fd_(other.fd_) { other.fd_ = -1; }
 
-  ScopedFile &operator=(ScopedFile &&rhs) {
+  ScopedFile& operator=(ScopedFile&& rhs) {
     if (this != &rhs) {
+      if (fd_ >= 0) close(fd_);
       fd_ = rhs.fd_;
       rhs.fd_ = -1;
     }
     return *this;
   }
 
-  NSFileHandle *Reader() const {
+  NSFileHandle* Reader() const {
     return [[NSFileHandle alloc] initWithFileDescriptor:dup(fd_) closeOnDealloc:YES];
   }
 
-  NSFileHandle *Writer() const {
+  NSFileHandle* Writer() const {
     return [[NSFileHandle alloc] initWithFileDescriptor:dup(fd_) closeOnDealloc:YES];
   }
 
@@ -113,4 +111,4 @@ class ScopedFile {
 
 }  // namespace santa
 
-#endif  // SANTA__COMMON__SCOPEDFILE_H
+#endif  // SANTA_COMMON_SCOPEDFILE_H

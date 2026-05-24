@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,6 +17,9 @@
 
 #import <Network/Network.h>
 
+#include <atomic>
+#include <memory>
+
 #import "Source/common/MOLAuthenticatingURLSession.h"
 #import "Source/common/MOLXPCConnection.h"
 #include "Source/common/Pinning.h"
@@ -26,6 +29,7 @@
 #import "Source/common/SNTStoredEvent.h"
 #import "Source/common/SNTStrengthify.h"
 #import "Source/common/SNTSyncConstants.h"
+#import "Source/common/SNTXPCBundleServiceInterface.h"
 #import "Source/common/SNTXPCControlInterface.h"
 #import "Source/santasyncservice/SNTPushClientFCM.h"
 #import "Source/santasyncservice/SNTPushClientNATS.h"
@@ -35,6 +39,7 @@
 #import "Source/santasyncservice/SNTSyncLogging.h"
 #import "Source/santasyncservice/SNTSyncPostflight.h"
 #import "Source/santasyncservice/SNTSyncPreflight.h"
+#import "Source/santasyncservice/SNTSyncPublishMetrics.h"
 #import "Source/santasyncservice/SNTSyncRuleDownload.h"
 #import "Source/santasyncservice/SNTSyncState.h"
 
@@ -48,7 +53,7 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 @property(nonatomic, readonly) dispatch_queue_t syncQueue;
 @property(nonatomic, readonly) dispatch_semaphore_t syncLimiter;
 
-@property(nonatomic) MOLXPCConnection *daemonConn;
+@property(nonatomic) MOLXPCConnection* daemonConn;
 
 @property(nonatomic) BOOL reachable;
 @property nw_path_monitor_t pathMonitor;
@@ -58,8 +63,15 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 
 @property NSUInteger eventBatchSize;
 
-@property NSString *xsrfToken;
-@property NSString *xsrfTokenHeader;
+@property NSString* xsrfToken;
+@property NSString* xsrfTokenHeader;
+
+// Persisted full sync interval read from the daemon on startup.
+// Used as fallback when the server doesn't provide full_sync_interval_seconds in preflight.
+// Updated when the server provides a new value so the fallback stays current.
+@property NSUInteger persistedFullSyncInterval;
+
+@property(nonatomic, readonly) dispatch_queue_t metricsQueue;
 
 @end
 
@@ -67,26 +79,40 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 
 #pragma mark init
 
-- (instancetype)initWithDaemonConnection:(MOLXPCConnection *)daemonConn {
+- (instancetype)initWithDaemonConnection:(MOLXPCConnection*)daemonConn {
   self = [super init];
   if (self) {
     _daemonConn = daemonConn;
 
-    SNTConfigurator *config = [SNTConfigurator configurator];
+    // Read the daemon's persisted full sync interval. This reflects the last value
+    // the server provided and serves as a fallback when the server doesn't include
+    // full_sync_interval_seconds in a preflight response. The XPC call is synchronous
+    // (reply block executes before the method returns).
+    __block NSUInteger persistedFull = kDefaultFullSyncInterval;
+    [[_daemonConn synchronousRemoteObjectProxy] fullSyncInterval:^(NSUInteger interval) {
+      persistedFull = interval;
+    }];
+    _persistedFullSyncInterval = persistedFull;
+    LOGD(@"Read persisted full sync interval from daemon: %lu", _persistedFullSyncInterval);
+
+    SNTConfigurator* config = [SNTConfigurator configurator];
 
     if (config.fcmEnabled) {
       LOGD(@"Using FCM push notifications");
       _pushNotifications = [[SNTPushClientFCM alloc] initWithSyncDelegate:self];
-    } else if (config.enablePushNotifications && santa::IsDomainPinned(config.syncBaseURL)) {
-      LOGD(@"Using NATS push notifications");
-      // Use NATS this will only work for V2 sync clients.
-      _pushNotifications = [[SNTPushClientNATS alloc] initWithSyncDelegate:self];
     }
+    // NATS push client is created dynamically in preflightWithSyncState: after
+    // the server provides a validated token chain (isSyncV2) and push config.
 
     _fullSyncTimer = [self createSyncTimerWithBlock:^{
-      [self rescheduleTimerQueue:self.fullSyncTimer
-                  secondsFromNow:_pushNotifications ? _pushNotifications.fullSyncInterval
-                                                    : kDefaultFullSyncInterval];
+      // Reschedule as a fallback before starting the sync. On success,
+      // preflightWithSyncState: will override with the server-informed interval.
+      // On failure, the failed-preflight path corrects it as well. This is just
+      // a safety net for the case where the sync fails before reaching any
+      // rescheduling logic.
+      NSUInteger interval = self.pushNotifications ? self.pushNotifications.fullSyncInterval
+                                                   : self.persistedFullSyncInterval;
+      [self rescheduleTimerQueue:self.fullSyncTimer secondsFromNow:interval];
       [self syncType:SNTSyncTypeNormal withReply:NULL];
     }];
     _ruleSyncTimer = [self createSyncTimerWithBlock:^{
@@ -98,21 +124,25 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
     _syncLimiter = dispatch_semaphore_create(kMaxEnqueuedSyncs);
 
     _eventBatchSize = kDefaultEventBatchSize;
+    _metricsQueue = dispatch_queue_create_with_target(
+        "com.northpolesec.santa.syncservice.metrics", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
   }
   return self;
 }
 
 #pragma mark SNTSyncServiceXPC methods
 
-- (void)postEventsToSyncServer:(NSArray<SNTStoredEvent *> *)events reply:(void (^)(BOOL))reply {
+- (void)postEventsToSyncServer:(NSArray<SNTStoredEvent*>*)events reply:(void (^)(BOOL))reply {
   SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
-  SNTSyncState *syncState = [self createSyncStateWithStatus:&status];
+  SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
   if (!syncState) {
     LOGE(@"Events upload failed to create sync state: %ld", status);
+    if (reply) reply(NO);
     return;
   }
   syncState.eventBatchSize = self.eventBatchSize;
-  SNTSyncEventUpload *p = [[SNTSyncEventUpload alloc] initWithState:syncState];
+  SNTSyncEventUpload* p = [[SNTSyncEventUpload alloc] initWithState:syncState];
   BOOL success;
   if (events && [p uploadEvents:events]) {
     LOGD(@"Events upload complete");
@@ -125,23 +155,23 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   }
   self.xsrfToken = syncState.xsrfToken;
   self.xsrfTokenHeader = syncState.xsrfTokenHeader;
-  reply(success);
+  if (reply) reply(success);
 }
 
-- (void)postBundleEventToSyncServer:(SNTStoredExecutionEvent *)event
+- (void)postBundleEventToSyncServer:(SNTStoredExecutionEvent*)event
                               reply:(void (^)(SNTBundleEventAction))reply {
   if (!event) {
     reply(SNTBundleEventActionDropEvents);
     return;
   }
   SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
-  SNTSyncState *syncState = [self createSyncStateWithStatus:&status];
+  SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
   if (!syncState) {
     LOGE(@"Bundle event upload failed to create sync state: %ld", status);
     reply(SNTBundleEventActionDropEvents);
     return;
   }
-  SNTSyncEventUpload *p = [[SNTSyncEventUpload alloc] initWithState:syncState];
+  SNTSyncEventUpload* p = [[SNTSyncEventUpload alloc] initWithState:syncState];
   if ([p uploadEvents:@[ event ]]) {
     if ([syncState.bundleBinaryRequests containsObject:event.fileBundleHash]) {
       reply(SNTBundleEventActionSendEvents);
@@ -179,16 +209,111 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   reply(SNTPushNotificationStatusConnected);
 }
 
-- (void)pushNotificationServerAddress:(void (^)(NSString *))reply {
+- (void)pushNotificationServerAddress:(void (^)(NSString*))reply {
   // Only return server address if using NATS and connected
   if ([self.pushNotifications isKindOfClass:[SNTPushClientNATS class]] &&
       self.pushNotifications.isConnected) {
-    SNTPushClientNATS *natsClient = (SNTPushClientNATS *)self.pushNotifications;
-    NSString *serverAddress = natsClient.pushServer;
+    SNTPushClientNATS* natsClient = (SNTPushClientNATS*)self.pushNotifications;
+    NSString* serverAddress = natsClient.pushServer;
     reply(serverAddress);
     return;
   }
   reply(nil);
+}
+
+- (void)pushNotificationReconnect {
+  if (!self.pushNotifications) {
+    LOGD(@"Push notifications not configured, nothing to reconnect");
+    return;
+  }
+
+  LOGD(@"Force reconnecting push notification client");
+
+  // First, reset the push client's connection state (cancel retry timers, close connection)
+  // Then trigger a sync which will call handlePreflightSyncState with fresh credentials
+  // and reconnect the push client. Give a small amount of time before doing another sync
+  // since right now the force reconnect happens when enabling the network extension which
+  // can cause connections to reset and a flood of network activity.
+  if ([self.pushNotifications respondsToSelector:@selector(forceReconnect)]) {
+    [self.pushNotifications forceReconnect];
+  }
+  [self syncSecondsFromNow:2];
+}
+
+- (void)publishMetrics:(NSDictionary*)metrics reply:(void (^)(BOOL))reply {
+  if (!metrics) {
+    LOGE(@"Nil metrics dictionary");
+    if (reply) reply(NO);
+    return;
+  }
+  dispatch_async(self.metricsQueue, ^{
+    SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
+    SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
+    if (!syncState) {
+      LOGE(@"Publish metrics failed to create sync state: %ld", status);
+      if (reply) reply(NO);
+      return;
+    }
+    SNTSyncPublishMetrics* p = [[SNTSyncPublishMetrics alloc] initWithState:syncState];
+    BOOL success = [p publishMetrics:metrics];
+    if (success) {
+      LOGD(@"Publish metrics complete");
+    } else {
+      LOGE(@"Publish metrics failed");
+    }
+    self.xsrfToken = syncState.xsrfToken;
+    self.xsrfTokenHeader = syncState.xsrfTokenHeader;
+    if (reply) reply(success);
+  });
+}
+
+- (void)checkSyncServerStatus:(void (^)(NSInteger statusCode, NSString* description))reply {
+  SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
+  SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
+  if (!syncState) {
+    SLOGE(@"Failed to create sync state: %ld", (long)status);
+    reply(0, [NSString stringWithFormat:@"Failed to create sync state: %ld", (long)status]);
+    return;
+  }
+
+  NSURL* url = [NSURL URLWithString:@"preflight/santactl-doctor-test"
+                      relativeToURL:syncState.syncBaseURL];
+  NSMutableURLRequest* req = [[NSMutableURLRequest alloc] initWithURL:url];
+  req.HTTPMethod = @"POST";
+
+  SLOGD(@"Sending preflight request to %@", url.absoluteString);
+
+  __block BOOL timedOut = NO;
+  dispatch_semaphore_t sema = dispatch_semaphore_create(0);
+  NSURLSessionDataTask* task = [syncState.session
+      dataTaskWithRequest:req
+        completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
+          if (timedOut) return;
+          if (error) {
+            SLOGE(@"Request error: %@", error.localizedDescription);
+            reply(0, error.localizedDescription);
+            dispatch_semaphore_signal(sema);
+            return;
+          }
+          NSHTTPURLResponse* httpResponse = (NSHTTPURLResponse*)response;
+          NSInteger code = httpResponse.statusCode;
+          NSString* desc;
+          if (code == 301) {
+            NSString* location = [httpResponse valueForHTTPHeaderField:@"Location"];
+            desc = [NSString stringWithFormat:@"HTTP 301, new location: %@", location];
+          } else {
+            desc = [NSHTTPURLResponse localizedStringForStatusCode:code];
+          }
+          reply(code, desc);
+          dispatch_semaphore_signal(sema);
+        }];
+  [task resume];
+  if (dispatch_semaphore_wait(sema, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC))) {
+    timedOut = YES;
+    [task cancel];
+    SLOGE(@"Request timed out after 30s");
+    reply(0, @"Request timed out");
+  }
 }
 
 #pragma mark sync control / SNTPushNotificationsDelegate methods
@@ -248,12 +373,12 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   dispatch_async(self.syncQueue, ^() {
     if (![[SNTConfigurator configurator] syncBaseURL]) return;
     SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
-    SNTSyncState *syncState = [self createSyncStateWithStatus:&status];
+    SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
     if (!syncState) {
       LOGE(@"Rule sync failed to create sync state: %ld", status);
       return;
     }
-    SNTSyncRuleDownload *p = [[SNTSyncRuleDownload alloc] initWithState:syncState];
+    SNTSyncRuleDownload* p = [[SNTSyncRuleDownload alloc] initWithState:syncState];
     BOOL ret = [p sync];
     LOGD(@"Rule download %@", ret ? @"complete" : @"failed");
     self.xsrfToken = syncState.xsrfToken;
@@ -263,7 +388,7 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 
 - (void)preflightSync {
   SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
-  SNTSyncState *syncState = [self createSyncStateWithStatus:&status];
+  SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
   if (!syncState) {
     LOGE(@"Unable to create sync state: %lu", status);
     return;
@@ -279,7 +404,7 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   }
 
   SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
-  SNTSyncState *syncState = [self createSyncStateWithStatus:&status];
+  SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
   if (!syncState) {
     LOGE(@"Unable to create sync state: %lu", status);
     return;
@@ -288,24 +413,124 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   [self preflightWithSyncState:syncState];
 }
 
-- (MOLXPCConnection *)daemonConnection {
+- (MOLXPCConnection*)daemonConnection {
   return self.daemonConn;
+}
+
+- (void)eventUploadForPath:(NSString*)path reply:(void (^)(NSError* error))reply {
+  if (path.length == 0) {
+    reply([NSError errorWithDomain:@"com.northpolesec.santa.syncservice"
+                              code:1
+                          userInfo:@{NSLocalizedDescriptionKey : @"Empty path"}]);
+    return;
+  }
+
+  // Run on a dedicated queue to avoid blocking syncQueue (which would starve regular syncs).
+  // postEventsToSyncServer: is thread-safe and doesn't require syncQueue serialization.
+  dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    auto replied = std::make_shared<std::atomic<bool>>(false);
+    void (^guardedReply)(NSError*) = ^(NSError* e) {
+      if (replied->exchange(true)) return;
+      if (reply) reply(e);
+    };
+
+    // Check enableBundles via daemon XPC
+    dispatch_semaphore_t sema = dispatch_semaphore_create(0);
+    __block BOOL enableBundles = NO;
+    [[self.daemonConn remoteObjectProxy] enableBundles:^(BOOL response) {
+      enableBundles = response;
+      dispatch_semaphore_signal(sema);
+    }];
+    if (dispatch_semaphore_wait(sema, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) {
+      LOGE(@"EventUpload: Timeout checking enableBundles, proceeding without bundles");
+    }
+
+    // Connect to bundle service
+    MOLXPCConnection* bs = [SNTXPCBundleServiceInterface configuredConnection];
+
+    dispatch_semaphore_t eventSema = dispatch_semaphore_create(0);
+    __block BOOL expectedInvalidation = NO;
+    bs.invalidationHandler = ^{
+      if (!expectedInvalidation) {
+        LOGE(@"EventUpload: Bundle service connection invalidated unexpectedly");
+      }
+      dispatch_semaphore_signal(eventSema);
+    };
+
+    [bs resume];
+
+    __block NSArray<SNTStoredExecutionEvent*>* resultEvents;
+    [[bs remoteObjectProxy] generateEventsFromPath:path
+                                     enableBundles:enableBundles
+                                             reply:^(NSArray<SNTStoredExecutionEvent*>* events) {
+                                               resultEvents = events;
+                                               dispatch_semaphore_signal(eventSema);
+                                             }];
+
+    // Bound the wait to 10 minutes to avoid blocking forever
+    if (dispatch_semaphore_wait(eventSema, dispatch_time(DISPATCH_TIME_NOW, 600 * NSEC_PER_SEC)) !=
+        0) {
+      LOGE(@"EventUpload: Timeout waiting for bundle service to generate events");
+      expectedInvalidation = YES;
+      [bs invalidate];
+      guardedReply([NSError
+          errorWithDomain:@"com.northpolesec.santa.syncservice"
+                     code:3
+                 userInfo:@{NSLocalizedDescriptionKey : @"Timeout generating events"}]);
+      return;
+    }
+
+    if (!resultEvents) {
+      LOGE(@"EventUpload: Bundle service failed to generate events (connection lost)");
+      expectedInvalidation = YES;
+      [bs invalidate];
+      guardedReply([NSError
+          errorWithDomain:@"com.northpolesec.santa.syncservice"
+                     code:2
+                 userInfo:@{NSLocalizedDescriptionKey : @"Bundle service connection lost"}]);
+      return;
+    }
+
+    if (!resultEvents.count) {
+      expectedInvalidation = YES;
+      [bs invalidate];
+      guardedReply(nil);
+      return;
+    }
+
+    // Upload events to sync server
+    [self postEventsToSyncServer:resultEvents
+                           reply:^(BOOL success) {
+                             if (success) {
+                               guardedReply(nil);
+                             } else {
+                               guardedReply([NSError
+                                   errorWithDomain:@"com.northpolesec.santa.syncservice"
+                                              code:4
+                                          userInfo:@{
+                                            NSLocalizedDescriptionKey : @"Failed to upload events"
+                                          }]);
+                             }
+                             expectedInvalidation = YES;
+                             [bs invalidate];
+                           }];
+  });
 }
 
 #pragma mark syncing chain
 
 - (SNTSyncStatusType)preflight {
   SNTSyncStatusType status = SNTSyncStatusTypeUnknown;
-  SNTSyncState *syncState = [self createSyncStateWithStatus:&status];
+  SNTSyncState* syncState = [self createSyncStateWithStatus:&status];
   if (!syncState) {
     return status;
   }
   return [self preflightWithSyncState:syncState];
 }
 
-- (SNTSyncStatusType)preflightWithSyncState:(SNTSyncState *)syncState {
+- (SNTSyncStatusType)preflightWithSyncState:(SNTSyncState*)syncState {
   SLOGD(@"Preflight starting");
-  SNTSyncPreflight *p = [[SNTSyncPreflight alloc] initWithState:syncState];
+  SNTSyncPreflight* p = [[SNTSyncPreflight alloc] initWithState:syncState];
   if ([p sync]) {
     SLOGD(@"Preflight complete");
     self.xsrfToken = syncState.xsrfToken;
@@ -316,44 +541,78 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
 
     self.eventBatchSize = syncState.eventBatchSize;
 
-    // Start listening for push notifications with a full sync every
-    // pushNotificationsFullSyncInterval.
+    // Keep the persisted fallback current when the server provides a value.
+    if (syncState.fullSyncInterval) {
+      self.persistedFullSyncInterval = syncState.fullSyncInterval.unsignedIntegerValue;
+    }
+
+    // Dynamic NATS lifecycle: create when server validates sync v2,
+    // tear down when sync v2 is no longer valid.
+    if (syncState.isSyncV2 && !self.pushNotifications) {
+      // Check kill switch — respect explicit admin disable
+      if ([[SNTConfigurator configurator] enablePushNotifications]) {
+        LOGI(@"Creating NATS push client after successful sync v2 preflight");
+        self.pushNotifications = [[SNTPushClientNATS alloc] initWithSyncDelegate:self];
+      }
+    } else if (!syncState.isSyncV2 && self.pushNotifications &&
+               [self.pushNotifications isKindOfClass:[SNTPushClientNATS class]]) {
+      // Token chain no longer valid — tear down NATS client.
+      // The NATS C library holds unretained pointers to the client via __bridge
+      // callbacks, so we must disconnect (which destroys the C-level connection)
+      // before the object is deallocated. disconnectWithCompletion: dispatches
+      // async onto connectionQueue and the block's implicit capture of self (the
+      // NATS client) keeps it alive until cleanup completes.
+      LOGI(@"Sync v2 no longer active, tearing down NATS push client");
+      [(SNTPushClientNATS*)self.pushNotifications disconnectWithCompletion:nil];
+      self.pushNotifications = nil;
+    }
+
+    // Hand off push credentials to the push client (if present).
     if (self.pushNotifications) {
       NSUInteger oldInterval = self.pushNotifications.fullSyncInterval;
       [self.pushNotifications handlePreflightSyncState:syncState];
 
-      // Clear all push credentials from syncState after handoff to push client
-      // These are no longer needed and should not be accessible to other sync stages
+      // Clear NATS connection secrets from syncState now that the push client
+      // has captured them. pushJWT and pushIssuerJWT are kept so postflight
+      // can include them in pushTokenChain for the daemon to persist.
       syncState.pushNKey = nil;
-      syncState.pushJWT = nil;
       syncState.pushHMACKey = nil;
 
-      // If push interval changed, mark log the difference.
       if (oldInterval != self.pushNotifications.fullSyncInterval) {
         LOGD(
             @"Push notification sync interval changed from %lu to %lu seconds. Rescheduling timer.",
             oldInterval, self.pushNotifications.fullSyncInterval);
       }
+    } else {
+      // pushNotificationsFullSyncInterval is only meaningful when push notifications
+      // are in use. Clear it so the postflight persists 0 to the daemon,
+      // overriding any stale default (14400).
+      syncState.pushNotificationsFullSyncInterval = @(0);
+    }
 
-      // Always reschedule
+    // Use the push notification interval when the server provided one and we
+    // have an active push client. syncState.pushNotificationsFullSyncInterval
+    // is nil when the server does not set push_notification_full_sync_interval_seconds
+    // (e.g. sync v1). In that case, fall back to the server's regular full_sync_interval.
+    if (self.pushNotifications && syncState.pushNotificationsFullSyncInterval) {
       [self rescheduleTimerQueue:self.fullSyncTimer
                   secondsFromNow:self.pushNotifications.fullSyncInterval];
     } else {
-      LOGD(@"Push notifications are not enabled. Sync every %lu min.",
-           syncState.fullSyncInterval / 60);
-
-      // Always reschedule
-      [self rescheduleTimerQueue:self.fullSyncTimer secondsFromNow:syncState.fullSyncInterval];
+      NSUInteger interval = syncState.fullSyncInterval
+                                ? syncState.fullSyncInterval.unsignedIntegerValue
+                                : self.persistedFullSyncInterval;
+      LOGD(@"Push notifications not configured by server. Sync every %lu min.", interval / 60);
+      [self rescheduleTimerQueue:self.fullSyncTimer secondsFromNow:interval];
     }
 
     if (syncState.preflightOnly) return SNTSyncStatusTypeSuccess;
     return [self eventUploadWithSyncState:syncState];
-  } else if (_pushNotifications) {
+  } else if (self.pushNotifications) {
     // If preflight failed and push notifications are enabled, force a reschedule for
     // the smaller of the default sync interval (default 10 minutes) and whatever the
     // last push full sync interval was set to (default 4 hours).
     // If push notifications are not enabled, the default sync interval was already set (10m).
-    auto interval = std::min(_pushNotifications.fullSyncInterval, kDefaultFullSyncInterval);
+    auto interval = std::min(self.pushNotifications.fullSyncInterval, kDefaultFullSyncInterval);
     [self rescheduleTimerQueue:self.fullSyncTimer secondsFromNow:interval];
   }
 
@@ -363,9 +622,9 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   return SNTSyncStatusTypePreflightFailed;
 }
 
-- (SNTSyncStatusType)eventUploadWithSyncState:(SNTSyncState *)syncState {
+- (SNTSyncStatusType)eventUploadWithSyncState:(SNTSyncState*)syncState {
   SLOGD(@"Event upload starting");
-  SNTSyncEventUpload *p = [[SNTSyncEventUpload alloc] initWithState:syncState];
+  SNTSyncEventUpload* p = [[SNTSyncEventUpload alloc] initWithState:syncState];
   if ([p sync]) {
     SLOGD(@"Event upload complete");
     return [self ruleDownloadWithSyncState:syncState];
@@ -375,9 +634,9 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   return SNTSyncStatusTypeEventUploadFailed;
 }
 
-- (SNTSyncStatusType)ruleDownloadWithSyncState:(SNTSyncState *)syncState {
+- (SNTSyncStatusType)ruleDownloadWithSyncState:(SNTSyncState*)syncState {
   SLOGD(@"Rule download starting");
-  SNTSyncRuleDownload *p = [[SNTSyncRuleDownload alloc] initWithState:syncState];
+  SNTSyncRuleDownload* p = [[SNTSyncRuleDownload alloc] initWithState:syncState];
   if ([p sync]) {
     SLOGD(@"Rule download complete");
     return [self postflightWithSyncState:syncState];
@@ -387,9 +646,9 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   return SNTSyncStatusTypeRuleDownloadFailed;
 }
 
-- (SNTSyncStatusType)postflightWithSyncState:(SNTSyncState *)syncState {
+- (SNTSyncStatusType)postflightWithSyncState:(SNTSyncState*)syncState {
   SLOGD(@"Postflight starting");
-  SNTSyncPostflight *p = [[SNTSyncPostflight alloc] initWithState:syncState];
+  SNTSyncPostflight* p = [[SNTSyncPostflight alloc] initWithState:syncState];
   if ([p sync]) {
     SLOGD(@"Postflight complete");
     SLOGI(@"Sync completed successfully");
@@ -411,14 +670,18 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
       block();
     }
   });
+  // Arm with DISPATCH_TIME_FOREVER so the timer does not fire until explicitly
+  // scheduled via rescheduleTimerQueue:secondsFromNow: (e.g. syncSecondsFromNow:15).
+  // Without this, the default fire time races with the initial schedule call.
+  dispatch_source_set_timer(timerQueue, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
   dispatch_resume(timerQueue);
   return timerQueue;
 }
 
-- (SNTSyncState *)createSyncStateWithStatus:(SNTSyncStatusType *)status {
+- (SNTSyncState*)createSyncStateWithStatus:(SNTSyncStatusType*)status {
   // Gather some data needed during some sync stages
-  SNTSyncState *syncState = [[SNTSyncState alloc] init];
-  SNTConfigurator *config = [SNTConfigurator configurator];
+  SNTSyncState* syncState = [[SNTSyncState alloc] init];
+  SNTConfigurator* config = [SNTConfigurator configurator];
 
   syncState.syncBaseURL = config.syncBaseURL;
   if (syncState.syncBaseURL.absoluteString.length == 0) {
@@ -446,28 +709,59 @@ static const uint8_t kMaxEnqueuedSyncs = 2;
   syncState.xsrfToken = self.xsrfToken;
   syncState.xsrfTokenHeader = self.xsrfTokenHeader;
 
-  NSURLSessionConfiguration *sessConfig = [NSURLSessionConfiguration defaultSessionConfiguration];
+  NSURLSessionConfiguration* sessConfig = [NSURLSessionConfiguration defaultSessionConfiguration];
   sessConfig.connectionProxyDictionary = [[SNTConfigurator configurator] syncProxyConfig];
 
-  MOLAuthenticatingURLSession *authURLSession =
+  // Apply extra headers at the session level so all requests (including doctor checks) get them.
+  NSSet<NSString*>* restrictedHeaders = [NSSet setWithArray:@[
+    @"content-encoding",
+    @"content-length",
+    @"content-type",
+    @"connection",
+    @"host",
+    @"proxy-authenticate",
+    @"proxy-authorization",
+    @"www-authenticate",
+  ]];
+  NSDictionary* extraHeaders = [config syncExtraHeaders];
+  if (extraHeaders.count) {
+    NSMutableDictionary* filtered = [NSMutableDictionary dictionary];
+    [extraHeaders enumerateKeysAndObjectsUsingBlock:^(id key, id object, BOOL* stop) {
+      if (![key isKindOfClass:[NSString class]] || ![object isKindOfClass:[NSString class]]) return;
+      if ([restrictedHeaders containsObject:((NSString*)key).lowercaseString]) return;
+      filtered[key] = object;
+    }];
+    if (filtered.count) {
+      sessConfig.HTTPAdditionalHeaders = filtered;
+    }
+  }
+
+  MOLAuthenticatingURLSession* authURLSession =
       [[MOLAuthenticatingURLSession alloc] initWithSessionConfiguration:sessConfig];
   authURLSession.userAgent = @"santactl-sync/";
-  NSString *santactlVersion = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"];
+  NSString* santactlVersion = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"];
   if (santactlVersion) {
     authURLSession.userAgent = [authURLSession.userAgent stringByAppendingString:santactlVersion];
   }
   authURLSession.refusesRedirects = YES;
   authURLSession.serverHostname = syncState.syncBaseURL.host;
-  authURLSession.loggingBlock = ^(NSString *line) {
+  authURLSession.loggingBlock = ^(NSString* line) {
     SLOGD(@"%@", line);
   };
+
+  // Ask the daemon to determine if sync v2 is enabled. Sync v2 will be enabled
+  // if a pinned domain is configured or if a valid push token chain is present.
+  // The push token chain is stored in the sync state which is not accessible
+  // from the syncservice process.
+  [[self.daemonConn synchronousRemoteObjectProxy] isSyncV2Enabled:^(BOOL reply) {
+    syncState.isSyncV2 = reply;
+  }];
 
   // Configure server auth
   if (santa::IsDomainPinned(syncState.syncBaseURL)) {
 #ifndef DEBUG
     authURLSession.serverRootsPemString = santa::PinnedCertPEMs();
 #endif
-    syncState.isSyncV2 = YES;
   } else if ([config syncServerAuthRootsFile]) {
     authURLSession.serverRootsPemFile = [config syncServerAuthRootsFile];
   } else if ([config syncServerAuthRootsData]) {

@@ -14,43 +14,68 @@
 
 #import <Foundation/Foundation.h>
 
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTExportConfiguration.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 #import "Source/santasyncservice/SNTSyncConfigBundle.h"
 
 // Expose necessary setters for SNTConfigBundle properties related to Postflight
 @interface SNTConfigBundle (ConfigBundleCreator)
-@property NSNumber *clientMode;
-@property NSNumber *syncType;
-@property NSString *allowlistRegex;
-@property NSString *blocklistRegex;
-@property NSNumber *blockUSBMount;
-@property NSArray *remountUSBMode;
-@property NSNumber *blockNetworkMount;
-@property NSString *bannedNetworkMountBlockMessage;
-@property NSArray<NSString *> *allowedNetworkMountHosts;
-@property NSNumber *enableBundles;
-@property NSNumber *enableTransitiveRules;
-@property NSNumber *enableAllEventUpload;
-@property NSNumber *disableUnknownEventUpload;
-@property NSString *overrideFileAccessAction;
-@property SNTExportConfiguration *exportConfiguration;
-@property NSDate *fullSyncLastSuccess;
-@property NSDate *ruleSyncLastSuccess;
-@property SNTModeTransition *modeTransition;
-@property NSString *eventDetailURL;
-@property NSString *eventDetailText;
+@property NSNumber* clientMode;
+@property NSNumber* syncType;
+@property NSString* allowlistRegex;
+@property NSString* blocklistRegex;
+@property NSString* removableMediaAction;
+@property NSArray<NSString*>* removableMediaRemountFlags;
+@property NSString* encryptedRemovableMediaAction;
+@property NSArray<NSString*>* encryptedRemovableMediaRemountFlags;
+@property NSNumber* blockNetworkMount;
+@property NSString* bannedNetworkMountBlockMessage;
+@property NSArray<NSString*>* allowedNetworkMountHosts;
+@property NSNumber* enableBundles;
+@property NSNumber* enableTransitiveRules;
+@property NSNumber* enableAllEventUpload;
+@property NSNumber* disableUnknownEventUpload;
+@property NSString* overrideFileAccessAction;
+@property SNTExportConfiguration* exportConfiguration;
+@property NSDate* fullSyncLastSuccess;
+@property NSDate* ruleSyncLastSuccess;
+@property SNTModeTransition* modeTransition;
+@property NSString* eventDetailURL;
+@property NSString* eventDetailText;
+@property NSString* fileAccessEventDetailURL;
+@property NSString* fileAccessEventDetailText;
+@property SNTSyncNetworkExtensionSettings* networkExtensionSettings;
+@property NSArray<NSString*>* pushTokenChain;
+@property NSArray<NSString*>* telemetryFilterExpressions;
+@property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSNumber* fullSyncInterval;
+@property NSNumber* pushNotificationsFullSyncInterval;
+@property NSNumber* clearSyncStateBeforeApply;
 @end
 
-SNTConfigBundle *PostflightConfigBundle(SNTSyncState *syncState) {
-  SNTConfigBundle *bundle = [[SNTConfigBundle alloc] init];
+SNTConfigBundle* PreflightConfigBundle(SNTSyncState* syncState) {
+  SNTConfigBundle* bundle = [[SNTConfigBundle alloc] init];
+
+  if (syncState.pushIssuerJWT.length && syncState.pushJWT.length) {
+    bundle.pushTokenChain = @[ syncState.pushIssuerJWT, syncState.pushJWT ];
+  }
+
+  return bundle;
+}
+
+SNTConfigBundle* PostflightConfigBundle(SNTSyncState* syncState) {
+  SNTConfigBundle* bundle = [[SNTConfigBundle alloc] init];
 
   bundle.clientMode = syncState.clientMode ? @(syncState.clientMode) : nil;
   bundle.syncType = syncState.syncType != SNTSyncTypeNormal ? @(SNTSyncTypeNormal) : nil;
   bundle.allowlistRegex = syncState.allowlistRegex;
   bundle.blocklistRegex = syncState.blocklistRegex;
-  bundle.blockUSBMount = syncState.blockUSBMount;
-  bundle.remountUSBMode = syncState.remountUSBMode;
+  bundle.removableMediaAction = syncState.removableMediaAction;
+  bundle.removableMediaRemountFlags = syncState.removableMediaRemountFlags;
+  bundle.encryptedRemovableMediaAction = syncState.encryptedRemovableMediaAction;
+  bundle.encryptedRemovableMediaRemountFlags = syncState.encryptedRemovableMediaRemountFlags;
   bundle.blockNetworkMount = syncState.blockNetworkMount;
   bundle.bannedNetworkMountBlockMessage = syncState.bannedNetworkMountBlockMessage;
   bundle.allowedNetworkMountHosts = syncState.allowedNetworkMountHosts;
@@ -63,22 +88,36 @@ SNTConfigBundle *PostflightConfigBundle(SNTSyncState *syncState) {
   bundle.modeTransition = syncState.modeTransition;
   bundle.eventDetailURL = syncState.eventDetailURL;
   bundle.eventDetailText = syncState.eventDetailText;
+  bundle.fileAccessEventDetailURL = syncState.fileAccessEventDetailURL;
+  bundle.fileAccessEventDetailText = syncState.fileAccessEventDetailText;
+  bundle.networkExtensionSettings = syncState.networkExtensionSettings;
+  bundle.telemetryFilterExpressions = syncState.telemetryFilterExpressions;
+  bundle.celFallbackRules = syncState.celFallbackRules;
+  bundle.fullSyncInterval = syncState.fullSyncInterval;
+  bundle.pushNotificationsFullSyncInterval = syncState.pushNotificationsFullSyncInterval;
 
   bundle.fullSyncLastSuccess = [NSDate now];
+
+  if (syncState.syncType != SNTSyncTypeNormal) {
+    bundle.clearSyncStateBeforeApply = @(YES);
+  }
+  if (syncState.pushIssuerJWT.length && syncState.pushJWT.length) {
+    bundle.pushTokenChain = @[ syncState.pushIssuerJWT, syncState.pushJWT ];
+  }
 
   return bundle;
 }
 
-SNTConfigBundle *RuleSyncConfigBundle() {
-  SNTConfigBundle *bundle = [[SNTConfigBundle alloc] init];
+SNTConfigBundle* RuleSyncConfigBundle() {
+  SNTConfigBundle* bundle = [[SNTConfigBundle alloc] init];
 
   bundle.ruleSyncLastSuccess = [NSDate now];
 
   return bundle;
 }
 
-SNTConfigBundle *SyncTypeConfigBundle(SNTSyncType syncType) {
-  SNTConfigBundle *bundle = [[SNTConfigBundle alloc] init];
+SNTConfigBundle* SyncTypeConfigBundle(SNTSyncType syncType) {
+  SNTConfigBundle* bundle = [[SNTConfigBundle alloc] init];
 
   bundle.syncType = @(syncType);
 

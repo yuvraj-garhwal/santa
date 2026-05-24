@@ -1,11 +1,11 @@
 /// Copyright 2015-2022 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,7 +17,9 @@
 #import <OCMock/OCMock.h>
 #import <XCTest/XCTest.h>
 #include <dispatch/dispatch.h>
+#include "Source/common/processtree/process_tree.h"
 
+#include "Source/common/AuditUtilities.h"
 #import "Source/common/MOLCertificate.h"
 #import "Source/common/MOLCodesignChecker.h"
 #import "Source/common/SNTCachedDecision.h"
@@ -27,38 +29,58 @@
 #import "Source/common/SNTMetricSet.h"
 #import "Source/common/SNTRule.h"
 #import "Source/common/SNTRuleIdentifiers.h"
+#import "Source/common/SNTSandboxExecRequest.h"
 #include "Source/common/TestUtils.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
 #import "Source/santad/DataLayer/SNTEventTable.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #include "Source/santad/EntitlementsFilter.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
 #include "Source/santad/ProcessControl.h"
 #import "Source/santad/SNTDecisionCache.h"
 #import "Source/santad/SNTExecutionController.h"
 #import "Source/santad/SNTNotificationQueue.h"
 #import "Source/santad/SNTPolicyProcessor.h"
+#include "Source/santad/SandboxExpectations.h"
 
 using santa::Message;
 
-using PostActionBlock = bool (^)(SNTAction);
+using PostActionBlock = bool (^)(SNTAction, SNTCachedDecision*);
 using VerifyPostActionBlock = PostActionBlock (^)(SNTAction);
 
-static const char *kExampleSigningID = "example.signing.id";
-static const char *kExampleTeamID = "myteamid";
+static const char* kExampleSigningID = "example.signing.id";
+static const char* kExampleTeamID = "myteamid";
 
 VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) {
-  return ^bool(SNTAction gotAction) {
+  return ^bool(SNTAction gotAction, SNTCachedDecision* cd) {
     XCTAssertEqual(gotAction, wantAction);
     return true;
   };
 };
 
+static NSString* HexString(const uint8_t* bytes, size_t len) {
+  NSMutableString* s = [NSMutableString stringWithCapacity:len * 2];
+  for (size_t i = 0; i < len; i++) {
+    [s appendFormat:@"%02x", bytes[i]];
+  }
+  return s;
+}
+
+static SNTSandboxExecRequest* MakeSandboxRequest(uint64_t dev, uint64_t ino, const uint8_t* cdhash,
+                                                 NSString* sha256) {
+  SNTRuleIdentifiers* ids = [[SNTRuleIdentifiers alloc]
+      initWithRuleIdentifiers:{.cdhash = HexString(cdhash, 20), .binarySHA256 = sha256}];
+  return [[SNTSandboxExecRequest alloc] initWithIdentifiers:ids
+                                                      fsDev:dev
+                                                      fsIno:ino
+                                               resolvedPath:nil];
+}
+
 @interface SNTRule ()
 // Making these properties readwrite makes some tests much easier to write.
 @property(readwrite) SNTRuleState state;
 @property(readwrite) SNTRuleType type;
-@property(readwrite) NSString *customMsg;
+@property(readwrite) NSString* customMsg;
 @end
 
 @interface SNTExecutionControllerTest : XCTestCase
@@ -69,10 +91,12 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 @property id mockRuleDatabase;
 @property id mockEventDatabase;
 
-@property SNTExecutionController *sut;
+@property SNTExecutionController* sut;
 @end
 
-@implementation SNTExecutionControllerTest
+@implementation SNTExecutionControllerTest {
+  std::shared_ptr<santa::SandboxExpectations> _sandboxExpectations;
+}
 
 - (void)setUp {
   [super setUp];
@@ -90,7 +114,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 
   self.mockConfigurator = OCMClassMock([SNTConfigurator class]);
   OCMStub([self.mockConfigurator configurator]).andReturn(self.mockConfigurator);
-  NSURL *url = [NSURL URLWithString:@"https://localhost/test"];
+  NSURL* url = [NSURL URLWithString:@"https://localhost/test"];
   OCMStub([self.mockConfigurator syncBaseURL]).andReturn(url);
 
   self.mockFileInfo = OCMClassMock([SNTFileInfo class]);
@@ -106,10 +130,11 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 
   std::shared_ptr<santa::EntitlementsFilter> entitlementsFilter =
       santa::EntitlementsFilter::Create(@[], @[]);
-  SNTPolicyProcessor *policyProcessor =
+  SNTPolicyProcessor* policyProcessor =
       [[SNTPolicyProcessor alloc] initWithRuleTable:self.mockRuleDatabase
                                  entitlementsFilter:entitlementsFilter];
 
+  _sandboxExpectations = std::make_shared<santa::SandboxExpectations>();
   self.sut = [[SNTExecutionController alloc] initWithRuleTable:self.mockRuleDatabase
                                                     eventTable:self.mockEventDatabase
                                                  notifierQueue:nil
@@ -117,7 +142,9 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
                                                         logger:nullptr
                                                      ttyWriter:santa::TTYWriter::Create(true)
                                                policyProcessor:policyProcessor
-                                           processControlBlock:santa::ProdSuspendResumeBlock()];
+                                           processControlBlock:santa::ProdSuspendResumeBlock()
+                                                   processTree:nullptr
+                                           sandboxExpectations:_sandboxExpectations];
 }
 
 - (void)tearDown {
@@ -126,12 +153,12 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   self.sut = nil;
 }
 
-- (void)checkMetricCounters:(const NSString *)expectedFieldValueName
-                   expected:(NSNumber *)expectedValue {
-  SNTMetricSet *metricSet = [SNTMetricSet sharedInstance];
-  NSDictionary *eventCounter = [metricSet export][@"metrics"][@"/santa/events"];
+- (void)checkMetricCounters:(const NSString*)expectedFieldValueName
+                   expected:(NSNumber*)expectedValue {
+  SNTMetricSet* metricSet = [SNTMetricSet sharedInstance];
+  NSDictionary* eventCounter = [metricSet export][@"metrics"][@"/santa/events"];
   BOOL foundField;
-  for (NSDictionary *fieldValue in eventCounter[@"fields"][@"action_response"]) {
+  for (NSDictionary* fieldValue in eventCounter[@"fields"][@"action_response"]) {
     if (![expectedFieldValueName isEqualToString:fieldValue[@"value"]]) continue;
     XCTAssertEqualObjects(expectedValue, fieldValue[@"data"],
                           @"%@ counter does not match expected value", expectedFieldValueName);
@@ -180,12 +207,12 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   {
     size_t oldLen = esMsg.event.exec.target->executable->path.length;
     esMsg.event.exec.target->executable->path.length = 24000;
-    es_file_t *targetExecutable = esMsg.event.exec.target->executable;
+    es_file_t* targetExecutable = esMsg.event.exec.target->executable;
 
     Message msg(mockESApi, &esMsg);
 
     OCMExpect(
-        [self.mockDecisionCache cacheDecision:[OCMArg checkWithBlock:^BOOL(SNTCachedDecision *cd) {
+        [self.mockDecisionCache cacheDecision:[OCMArg checkWithBlock:^BOOL(SNTCachedDecision* cd) {
                                   return cd.decision == SNTEventStateBlockLongPath &&
                                          cd.vnodeId.fsid == targetExecutable->stat.st_dev &&
                                          cd.vnodeId.fileid == targetExecutable->stat.st_ino;
@@ -197,7 +224,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
     esMsg.event.exec.target->executable->path_truncated = true;
 
     OCMExpect(
-        [self.mockDecisionCache cacheDecision:[OCMArg checkWithBlock:^BOOL(SNTCachedDecision *cd) {
+        [self.mockDecisionCache cacheDecision:[OCMArg checkWithBlock:^BOOL(SNTCachedDecision* cd) {
                                   return cd.decision == SNTEventStateBlockLongPath &&
                                          cd.vnodeId.fsid == targetExecutable->stat.st_dev &&
                                          cd.vnodeId.fileid == targetExecutable->stat.st_ino;
@@ -212,7 +239,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 }
 
 - (void)validateExecEvent:(SNTAction)wantAction
-             messageSetup:(void (^)(es_message_t *))messageSetupBlock {
+             messageSetup:(void (^)(es_message_t*))messageSetupBlock {
   es_file_t file = MakeESFile("foo");
   es_process_t proc = MakeESProcess(&file);
   es_file_t fileExec = MakeESFile("bar", {
@@ -234,7 +261,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 
   {
     Message msg(mockESApi, &esMsg);
-    [self.sut validateExecEvent:msg postAction:verifyPostAction(wantAction)];
+    [self.sut validateExecEvent:msg cachedDecision:nil postAction:verifyPostAction(wantAction)];
   }
 
   XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
@@ -244,10 +271,10 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   [self validateExecEvent:wantAction messageSetup:nil];
 }
 
-- (void)stubRule:(SNTRule *)rule forIdentifiers:(struct RuleIdentifiers)wantIdentifiers {
+- (void)stubRule:(SNTRule*)rule forIdentifiers:(struct RuleIdentifiers)wantIdentifiers {
   OCMStub([self.mockRuleDatabase executionRuleForIdentifiers:wantIdentifiers])
       .ignoringNonObjectArgs()
-      .andDo(^(NSInvocation *inv) {
+      .andDo(^(NSInvocation* inv) {
         struct RuleIdentifiers gotIdentifiers = {};
         [inv getArgument:&gotIdentifiers atIndex:2];
 
@@ -264,18 +291,18 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
   OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
 
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
   cd.decision = SNTEventStateAllowBinary;
-  SNTCachedDecision *cd2 = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd2 = [[SNTCachedDecision alloc] init];
   cd2.decision = SNTEventStateAllowSigningID;
 
-  NSString *signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
-  NSDictionary *critBins = @{@"abcdefg" : cd, signingID : cd2};
+  NSString* signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
+  NSDictionary* critBins = @{@"abcdefg" : cd, signingID : cd2};
 
   OCMStub([self.mockRuleDatabase criticalSystemBinaries]).andReturn(critBins);
 
   [self validateExecEvent:SNTActionRespondAllow
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
                msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
                msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL | CS_HARD;
@@ -286,7 +313,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
   OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllow;
   rule.type = SNTRuleTypeBinary;
 
@@ -300,7 +327,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
   OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateBlock;
   rule.type = SNTRuleTypeBinary;
 
@@ -311,14 +338,14 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 }
 
 - (void)testCDHashAllowRule {
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllow;
   rule.type = SNTRuleTypeCDHash;
 
   [self stubRule:rule forIdentifiers:{.cdhash = @"aa00000000000000000000000000000000000000"}];
 
   [self validateExecEvent:SNTActionRespondAllow
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->cdhash[0] = 0xaa;
                msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL | CS_HARD;
              }];
@@ -326,7 +353,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 }
 
 - (void)testCDHashNoHardenedRuntimeRule {
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllow;
   rule.type = SNTRuleTypeCDHash;
 
@@ -334,7 +361,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   [self stubRule:rule forIdentifiers:{.cdhash = nil}];
 
   [self validateExecEvent:SNTActionRespondAllow
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->cdhash[0] = 0xaa;
                // Ensure CS_HARD and CS_KILL are not set
                msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID;
@@ -343,14 +370,14 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 }
 
 - (void)testCDHashBlockRule {
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateBlock;
   rule.type = SNTRuleTypeCDHash;
 
   [self stubRule:rule forIdentifiers:{.cdhash = @"aa00000000000000000000000000000000000000"}];
 
   [self validateExecEvent:SNTActionRespondDeny
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->cdhash[0] = 0xaa;
                msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL | CS_HARD;
              }];
@@ -360,14 +387,14 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 - (void)testCDHashAllowCompilerRule {
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowCompiler;
   rule.type = SNTRuleTypeCDHash;
 
   [self stubRule:rule forIdentifiers:{.cdhash = @"aa00000000000000000000000000000000000000"}];
 
   [self validateExecEvent:SNTActionRespondAllowCompiler
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->cdhash[0] = 0xaa;
                msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL | CS_HARD;
              }];
@@ -378,14 +405,14 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 - (void)testCDHashAllowCompilerRuleTransitiveRuleDisabled {
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(NO);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowCompiler;
   rule.type = SNTRuleTypeCDHash;
 
   [self stubRule:rule forIdentifiers:{.cdhash = @"aa00000000000000000000000000000000000000"}];
 
   [self validateExecEvent:SNTActionRespondAllow
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->cdhash[0] = 0xaa;
                msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL | CS_HARD;
              }];
@@ -394,16 +421,16 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 }
 
 - (void)testSigningIDAllowRule {
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllow;
   rule.type = SNTRuleTypeSigningID;
 
-  NSString *signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
+  NSString* signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
 
   [self stubRule:rule forIdentifiers:{.signingID = signingID, .teamID = @(kExampleTeamID)}];
 
   [self validateExecEvent:SNTActionRespondAllow
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
                msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
              }];
@@ -412,15 +439,15 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 }
 
 - (void)testSigningIDBlockRule {
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateBlock;
   rule.type = SNTRuleTypeSigningID;
 
-  NSString *signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
+  NSString* signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
   [self stubRule:rule forIdentifiers:{.signingID = signingID, .teamID = @(kExampleTeamID)}];
 
   [self validateExecEvent:SNTActionRespondDeny
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
                msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
              }];
@@ -430,14 +457,14 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 - (void)testTeamIDAllowRule {
   OCMStub([self.mockCodesignChecker teamID]).andReturn(@(kExampleTeamID));
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllow;
   rule.type = SNTRuleTypeTeamID;
 
   [self stubRule:rule forIdentifiers:{.teamID = @(kExampleTeamID)}];
 
   [self validateExecEvent:SNTActionRespondAllow
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
              }];
   [self checkMetricCounters:kAllowTeamID expected:@1];
@@ -446,14 +473,14 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 - (void)testTeamIDBlockRule {
   OCMStub([self.mockCodesignChecker teamID]).andReturn(@(kExampleTeamID));
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateBlock;
   rule.type = SNTRuleTypeTeamID;
 
   [self stubRule:rule forIdentifiers:{.teamID = @(kExampleTeamID)}];
 
   [self validateExecEvent:SNTActionRespondDeny
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
              }];
   [self checkMetricCounters:kBlockTeamID expected:@1];
@@ -466,7 +493,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockCodesignChecker leafCertificate]).andReturn(cert);
   OCMStub([cert SHA256]).andReturn(@"a");
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllow;
   rule.type = SNTRuleTypeCertificate;
 
@@ -483,7 +510,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockCodesignChecker leafCertificate]).andReturn(cert);
   OCMStub([cert SHA256]).andReturn(@"a");
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateBlock;
   rule.type = SNTRuleTypeCertificate;
 
@@ -502,7 +529,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowCompiler;
   rule.type = SNTRuleTypeBinary;
 
@@ -517,7 +544,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(NO);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowCompiler;
   rule.type = SNTRuleTypeBinary;
 
@@ -532,7 +559,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowTransitive;
   rule.type = SNTRuleTypeBinary;
 
@@ -548,7 +575,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeLockdown);
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(NO);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowTransitive;
   rule.type = SNTRuleTypeBinary;
 
@@ -569,9 +596,9 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(YES);
 
-  NSString *signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
+  NSString* signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowCompiler;
   rule.type = SNTRuleTypeSigningID;
 
@@ -579,7 +606,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
       forIdentifiers:{.binarySHA256 = @"a", .signingID = signingID, .teamID = @(kExampleTeamID)}];
 
   [self validateExecEvent:SNTActionRespondAllowCompiler
-             messageSetup:^(es_message_t *msg) {
+             messageSetup:^(es_message_t* msg) {
                msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
                msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
              }];
@@ -593,7 +620,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeLockdown);
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(NO);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllowTransitive;
   rule.type = SNTRuleTypeSigningID;
 
@@ -614,22 +641,45 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeLockdown);
   OCMStub([self.mockConfigurator enableTransitiveRules]).andReturn(NO);
 
-  NSString *signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
+  NSString* signingID = [NSString stringWithFormat:@"%s:%s", kExampleTeamID, kExampleSigningID];
 
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
   cd.decision = SNTEventStateAllowSigningID;
   OCMStub([self.mockRuleDatabase criticalSystemBinaries]).andReturn(@{signingID : cd});
 
-  [self validateExecEvent:SNTActionRespondAllow
-             messageSetup:^(es_message_t *msg) {
-               msg->event.exec.target->team_id = MakeESStringToken(kExampleTeamID);
-               msg->event.exec.target->signing_id = MakeESStringToken(kExampleSigningID);
-               msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL | CS_HARD;
-             }];
+  es_file_t file = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&file);
+  es_file_t fileExec = MakeESFile("bar", {.st_dev = 12, .st_ino = 34});
+  es_process_t procExec = MakeESProcess(&fileExec);
+  procExec.is_platform_binary = false;
+  procExec.codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL | CS_HARD;
+  procExec.team_id = MakeESStringToken(kExampleTeamID);
+  procExec.signing_id = MakeESStringToken(kExampleSigningID);
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
+  esMsg.event.exec.target = &procExec;
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+
+  __block SNTCachedDecision* returnedCd = nil;
+  {
+    Message msg(mockESApi, &esMsg);
+    [self.sut validateExecEvent:msg
+                 cachedDecision:nil
+                     postAction:^bool(SNTAction action, SNTCachedDecision* resultCd) {
+                       XCTAssertEqual(action, SNTActionRespondAllow);
+                       returnedCd = resultCd;
+                       return true;
+                     }];
+  }
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
   [self checkMetricCounters:kAllowSigningID expected:@1];
   [self checkMetricCounters:kAllowUnknown expected:@0];
 
-  XCTAssertEqual(cd.decisionClientMode, SNTClientModeLockdown);
+  // The returned cd should be a copy with the correct mode, not the shared dictionary entry.
+  XCTAssertEqual(returnedCd.decisionClientMode, SNTClientModeLockdown);
+  XCTAssertEqual(cd.decisionClientMode, SNTClientModeUnknown);
 }
 
 - (void)testDefaultDecision {
@@ -708,7 +758,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMExpect([self.mockConfigurator enableAllEventUpload]).andReturn(YES);
   OCMExpect([self.mockEventDatabase addStoredEvent:OCMOCK_ANY]);
 
-  SNTRule *rule = [[SNTRule alloc] init];
+  SNTRule* rule = [[SNTRule alloc] init];
   rule.state = SNTRuleStateAllow;
   rule.type = SNTRuleTypeBinary;
 
@@ -734,7 +784,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 - (void)validateHoldAndAskWithApproval:(BOOL)approved
                        initialDecision:(SNTEventState)initialState
                       expectedDecision:(SNTEventState)expectedState
-                         expectedExtra:(NSString *)expectedExtra
+                         expectedExtra:(NSString*)expectedExtra
                         expectedAction:(SNTAction)expectedAction
                        expectedControl:(santa::ProcessControl)expectedControl {
   OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
@@ -749,7 +799,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
                             customURL:OCMOCK_ANY
                           configState:OCMOCK_ANY
                              andReply:OCMOCK_ANY])
-      .andDo(^(NSInvocation *invocation) {
+      .andDo(^(NSInvocation* invocation) {
         __unsafe_unretained NotificationReplyBlock block;
         [invocation getArgument:&block atIndex:6];
         capturedReplyBlock = [block copy];
@@ -770,7 +820,7 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
 
   // Create mock policy processor with holdAndAsk decision
   id mockPolicyProcessor = OCMClassMock([SNTPolicyProcessor class]);
-  SNTCachedDecision *holdAndAskDecision = [[SNTCachedDecision alloc] init];
+  SNTCachedDecision* holdAndAskDecision = [[SNTCachedDecision alloc] init];
   holdAndAskDecision.decision = initialState;
   holdAndAskDecision.holdAndAsk = YES;
   holdAndAskDecision.decisionClientMode = SNTClientModeLockdown;
@@ -787,19 +837,24 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   OCMStub([mockPolicyProcessor decisionForFileInfo:OCMOCK_ANY
                                      targetProcess:&procExec
                                        configState:OCMOCK_ANY
-                                activationCallback:OCMOCK_ANY])
+                                activationCallback:OCMOCK_ANY
+                                    cachedDecision:OCMOCK_ANY])
       .ignoringNonObjectArgs()
       .andReturn(holdAndAskDecision);
 
-  SNTExecutionController *controller =
-      [[SNTExecutionController alloc] initWithRuleTable:self.mockRuleDatabase
-                                             eventTable:self.mockEventDatabase
-                                          notifierQueue:mockNotifierQueue
-                                             syncdQueue:nil
-                                                 logger:loggerBlock
-                                              ttyWriter:santa::TTYWriter::Create(true)
-                                        policyProcessor:mockPolicyProcessor
-                                    processControlBlock:processControl];
+  std::shared_ptr<santa::santad::process_tree::ProcessTree> processTree;
+
+  SNTExecutionController* controller = [[SNTExecutionController alloc]
+        initWithRuleTable:self.mockRuleDatabase
+               eventTable:self.mockEventDatabase
+            notifierQueue:mockNotifierQueue
+               syncdQueue:nil
+                   logger:loggerBlock
+                ttyWriter:santa::TTYWriter::Create(true)
+          policyProcessor:mockPolicyProcessor
+      processControlBlock:processControl
+              processTree:processTree
+      sandboxExpectations:std::make_shared<santa::SandboxExpectations>()];
 
   auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
   mockESApi->SetExpectationsRetainReleaseMessage();
@@ -808,7 +863,8 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
   {
     Message msg(mockESApi, &esMsg);
     [controller validateExecEvent:msg
-                       postAction:^bool(SNTAction action) {
+                   cachedDecision:nil
+                       postAction:^bool(SNTAction action, SNTCachedDecision* cd) {
                          resultAction = action;
                          return true;
                        }];
@@ -845,6 +901,443 @@ VerifyPostActionBlock verifyPostAction = ^PostActionBlock(SNTAction wantAction) 
                          expectedExtra:@"TouchID Denied"
                         expectedAction:SNTActionHoldDenied
                        expectedControl:santa::ProcessControl::Kill];
+}
+
+// Test that successful TouchID auth populates the cache, and subsequent executions
+// of the same binary skip the TouchID prompt (cache hit scenario)
+- (void)testTouchIDCacheHitSkipsPrompt {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"cachedsha256");
+  OCMStub([self.mockConfigurator clientMode]).andReturn(SNTClientModeLockdown);
+
+  // Create mock notifier queue that captures the reply block
+  id mockNotifierQueue = OCMClassMock([SNTNotificationQueue class]);
+  __block NotificationReplyBlock capturedReplyBlock = nil;
+  OCMStub([mockNotifierQueue addEvent:OCMOCK_ANY
+                    withCustomMessage:OCMOCK_ANY
+                            customURL:OCMOCK_ANY
+                          configState:OCMOCK_ANY
+                             andReply:OCMOCK_ANY])
+      .andDo(^(NSInvocation* invocation) {
+        __unsafe_unretained NotificationReplyBlock block;
+        [invocation getArgument:&block atIndex:6];
+        capturedReplyBlock = [block copy];
+      });
+
+  LogExecutionBlock loggerBlock = ^(Message esMsg) {
+  };
+
+  santa::ProcessControlBlock processControl = ^bool(pid_t pid, santa::ProcessControl control) {
+    return true;
+  };
+
+  // Create mock policy processor that returns a new decision each time
+  id mockPolicyProcessor = OCMClassMock([SNTPolicyProcessor class]);
+  __block SNTCachedDecision* currentDecision = nil;
+
+  es_file_t file = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&file);
+  es_file_t fileExec = MakeESFile("bar", {.st_dev = 12, .st_ino = 34});
+  es_process_t procExec = MakeESProcess(&fileExec);
+  procExec.is_platform_binary = false;
+  procExec.codesigning_flags = CS_SIGNED | CS_VALID;
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_EXEC, &proc);
+  esMsg.event.exec.target = &procExec;
+
+  OCMStub([mockPolicyProcessor decisionForFileInfo:OCMOCK_ANY
+                                     targetProcess:&procExec
+                                       configState:OCMOCK_ANY
+                                activationCallback:OCMOCK_ANY
+                                    cachedDecision:OCMOCK_ANY])
+      .ignoringNonObjectArgs()
+      .andDo(^(NSInvocation* invocation) {
+        [invocation setReturnValue:&currentDecision];
+      });
+
+  std::shared_ptr<santa::santad::process_tree::ProcessTree> processTree;
+
+  SNTExecutionController* controller = [[SNTExecutionController alloc]
+        initWithRuleTable:self.mockRuleDatabase
+               eventTable:self.mockEventDatabase
+            notifierQueue:mockNotifierQueue
+               syncdQueue:nil
+                   logger:loggerBlock
+                ttyWriter:santa::TTYWriter::Create(true)
+          policyProcessor:mockPolicyProcessor
+      processControlBlock:processControl
+              processTree:processTree
+      sandboxExpectations:std::make_shared<santa::SandboxExpectations>()];
+
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+
+  // Track all actions received to verify the flow
+  __block NSMutableArray<NSNumber*>* receivedActions = [NSMutableArray array];
+
+  // First execution: should prompt for TouchID (cache is empty)
+  currentDecision = [[SNTCachedDecision alloc] init];
+  currentDecision.decision = SNTEventStateBlockUnknown;
+  currentDecision.holdAndAsk = YES;
+  currentDecision.decisionClientMode = SNTClientModeLockdown;
+  currentDecision.sha256 = @"cachedsha256";
+  currentDecision.touchIDCooldownMinutes = @(5);  // 5 minute cooldown for caching
+
+  {
+    Message msg(mockESApi, &esMsg);
+    [controller validateExecEvent:msg
+                   cachedDecision:nil
+                       postAction:^bool(SNTAction action, SNTCachedDecision* cd) {
+                         [receivedActions addObject:@(action)];
+                         return true;
+                       }];
+  }
+
+  // First action should be SNTActionRespondHold (process held for TouchID)
+  XCTAssertGreaterThanOrEqual(receivedActions.count, 1UL);
+  XCTAssertEqual([receivedActions[0] integerValue], SNTActionRespondHold,
+                 @"First execution should hold for TouchID");
+
+  XCTAssertNotNil(capturedReplyBlock, @"Reply block should have been captured");
+  // Simulate successful TouchID auth
+  capturedReplyBlock(YES);
+
+  XCTAssertEqual(currentDecision.decision, SNTEventStateAllowUnknown);
+  XCTAssertEqualObjects(currentDecision.decisionExtra, @"TouchID Approved");
+
+  // Now test that a second execution with the same SHA256 uses the cache
+  // and skips the TouchID prompt
+  capturedReplyBlock = nil;
+  [receivedActions removeAllObjects];
+
+  // Create a new holdAndAsk decision for the second execution (same SHA256)
+  SNTCachedDecision* secondDecision = [[SNTCachedDecision alloc] init];
+  secondDecision.decision = SNTEventStateBlockUnknown;
+  secondDecision.holdAndAsk = YES;
+  secondDecision.decisionClientMode = SNTClientModeLockdown;
+  secondDecision.sha256 = @"cachedsha256";       // Same SHA256 - should hit cache
+  secondDecision.touchIDCooldownMinutes = @(5);  // Same cooldown
+  currentDecision = secondDecision;
+
+  // Second execution with same controller (cache persists)
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  {
+    Message msg(mockESApi, &esMsg);
+    [controller validateExecEvent:msg
+                   cachedDecision:nil
+                       postAction:^bool(SNTAction action, SNTCachedDecision* cd) {
+                         [receivedActions addObject:@(action)];
+                         return true;
+                       }];
+  }
+
+  // Second execution should NOT hold - cache hit should allow immediately
+  XCTAssertGreaterThanOrEqual(receivedActions.count, 1UL);
+  // Should be SNTActionRespondAllow or SNTActionRespondAllowNoCache (not SNTActionRespondHold)
+  SNTAction secondAction = (SNTAction)[receivedActions[0] integerValue];
+  XCTAssertTrue(
+      secondAction == SNTActionRespondAllow || secondAction == SNTActionRespondAllowNoCache,
+      @"Second execution should skip TouchID and allow (got %ld)", (long)secondAction);
+
+  // Verify the decision was updated to show it was cached
+  XCTAssertFalse(secondDecision.holdAndAsk, @"holdAndAsk should be cleared by cache hit");
+  XCTAssertEqualObjects(secondDecision.decisionExtra, @"TouchID Cached");
+
+  // The notification queue should NOT have been called for the second execution
+  XCTAssertNil(capturedReplyBlock, @"No reply block should be captured for cached execution");
+
+  XCTBubbleMockVerifyAndClearExpectations(mockESApi.get());
+  [mockNotifierQueue stopMocking];
+  [mockPolicyProcessor stopMocking];
+}
+
+// Test that flushTouchIDApprovalCache clears the cache
+- (void)testFlushTouchIDApprovalCache {
+  SNTExecutionController* controller = [[SNTExecutionController alloc]
+        initWithRuleTable:self.mockRuleDatabase
+               eventTable:self.mockEventDatabase
+            notifierQueue:nil
+               syncdQueue:nil
+                   logger:nullptr
+                ttyWriter:santa::TTYWriter::Create(true)
+          policyProcessor:nil
+      processControlBlock:santa::ProdSuspendResumeBlock()
+              processTree:nullptr
+      sandboxExpectations:std::make_shared<santa::SandboxExpectations>()];
+
+  // Just verify that flush doesn't crash - the cache internals are private
+  XCTAssertNoThrow([controller flushTouchIDApprovalCache]);
+}
+
+- (void)testSeatbeltRuleNoExpectationDenies {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"a"}];
+
+  [self validateExecEvent:SNTActionRespondDeny];
+}
+
+// ---------------- Strict mode ----------------
+
+- (void)testSeatbeltRuleStrictHardAllowsOnCDHashMatch {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  // CS_VALID | CS_HARD causes policy processor to populate cdhash identifier.
+  [self stubRule:rule
+      forIdentifiers:{.cdhash = @"7777777777777777777777777777777777777777", .binarySHA256 = @"a"}];
+
+  [self validateExecEvent:SNTActionRespondAllowNoCache
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(201, 1);
+               msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_HARD;
+               uint8_t cdhash[20];
+               memset(cdhash, 0x77, sizeof(cdhash));
+               memcpy(msg->event.exec.target->cdhash, cdhash, 20);
+
+               _sandboxExpectations->Register(
+                   msg->process->audit_token,
+                   MakeSandboxRequest(/*dev=*/0, /*ino=*/0, cdhash, /*sha256=*/nil));
+             }];
+}
+
+- (void)testSeatbeltRuleStrictKillAllowsOnCDHashMatch {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  // CS_VALID | CS_KILL causes policy processor to populate cdhash identifier.
+  [self stubRule:rule
+      forIdentifiers:{.cdhash = @"5555555555555555555555555555555555555555", .binarySHA256 = @"a"}];
+
+  [self validateExecEvent:SNTActionRespondAllowNoCache
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(202, 1);
+               msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_KILL;
+               uint8_t cdhash[20];
+               memset(cdhash, 0x55, sizeof(cdhash));
+               memcpy(msg->event.exec.target->cdhash, cdhash, 20);
+
+               _sandboxExpectations->Register(
+                   msg->process->audit_token,
+                   MakeSandboxRequest(/*dev=*/0, /*ino=*/0, cdhash, /*sha256=*/nil));
+             }];
+}
+
+- (void)testSeatbeltRuleStrictDeniesOnCDHashMismatch {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  // CS_VALID | CS_HARD: binary has cdhash 0xAA... so policy processor looks up by that cdhash.
+  [self stubRule:rule
+      forIdentifiers:{.cdhash = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", .binarySHA256 = @"a"}];
+
+  [self validateExecEvent:SNTActionRespondDeny
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(203, 1);
+               msg->event.exec.target->codesigning_flags = CS_SIGNED | CS_VALID | CS_HARD;
+
+               uint8_t cdhashA[20];
+               memset(cdhashA, 0xAA, sizeof(cdhashA));
+               memcpy(msg->event.exec.target->cdhash, cdhashA, 20);
+
+               uint8_t cdhashB[20];
+               memset(cdhashB, 0xBB, sizeof(cdhashB));
+
+               _sandboxExpectations->Register(msg->process->audit_token,
+                                              MakeSandboxRequest(0, 0, cdhashB, nil));
+             }];
+}
+
+// ---------------- Fallback mode ----------------
+
+- (void)testSeatbeltRuleFallbackAllowsOnFullMatch {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"cafebabe");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"cafebabe"}];
+
+  [self validateExecEvent:SNTActionRespondAllowNoCache
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(301, 1);
+               msg->event.exec.target->codesigning_flags = 0;
+               msg->event.exec.target->executable->stat.st_dev = 17;
+               msg->event.exec.target->executable->stat.st_ino = 42;
+
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(msg->process->audit_token,
+                                              MakeSandboxRequest(17, 42, cdhash, @"cafebabe"));
+             }];
+}
+
+- (void)testSeatbeltRuleFallbackDeniesOnDevMismatch {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"cafebabe");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"cafebabe"}];
+
+  [self validateExecEvent:SNTActionRespondDeny
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(302, 1);
+               msg->event.exec.target->codesigning_flags = 0;
+               msg->event.exec.target->executable->stat.st_dev = 17;
+               msg->event.exec.target->executable->stat.st_ino = 42;
+
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(
+                   msg->process->audit_token,
+                   MakeSandboxRequest(/*dev=*/999, /*ino=*/42, cdhash, @"cafebabe"));
+             }];
+}
+
+- (void)testSeatbeltRuleFallbackDeniesOnInoMismatch {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"cafebabe");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"cafebabe"}];
+
+  [self validateExecEvent:SNTActionRespondDeny
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(303, 1);
+               msg->event.exec.target->codesigning_flags = 0;
+               msg->event.exec.target->executable->stat.st_dev = 17;
+               msg->event.exec.target->executable->stat.st_ino = 42;
+
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(
+                   msg->process->audit_token,
+                   MakeSandboxRequest(17, /*ino=*/999, cdhash, @"cafebabe"));
+             }];
+}
+
+- (void)testSeatbeltRuleFallbackDeniesOnSHA256Mismatch {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"cafebabe");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"cafebabe"}];
+
+  [self validateExecEvent:SNTActionRespondDeny
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(304, 1);
+               msg->event.exec.target->codesigning_flags = 0;
+               msg->event.exec.target->executable->stat.st_dev = 17;
+               msg->event.exec.target->executable->stat.st_ino = 42;
+
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(msg->process->audit_token,
+                                              MakeSandboxRequest(17, 42, cdhash, @"deadbeef"));
+             }];
+}
+
+- (void)testSeatbeltRuleFallbackDeniesWhenCdSHA256IsNil {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(nil);  // cd.sha256 ends up nil
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{}];
+
+  [self validateExecEvent:SNTActionRespondDeny
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(305, 1);
+               msg->event.exec.target->codesigning_flags = 0;
+               msg->event.exec.target->executable->stat.st_dev = 17;
+               msg->event.exec.target->executable->stat.st_ino = 42;
+
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(msg->process->audit_token,
+                                              MakeSandboxRequest(17, 42, cdhash, @"cafebabe"));
+             }];
+}
+
+- (void)testSeatbeltRuleFallbackDeniesWhenExpectationSHA256IsEmpty {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"cafebabe");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"cafebabe"}];
+
+  [self validateExecEvent:SNTActionRespondDeny
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(306, 1);
+               msg->event.exec.target->codesigning_flags = 0;
+               msg->event.exec.target->executable->stat.st_dev = 17;
+               msg->event.exec.target->executable->stat.st_ino = 42;
+
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(msg->process->audit_token,
+                                              MakeSandboxRequest(17, 42, cdhash, /*sha256=*/nil));
+             }];
+}
+
+- (void)testSeatbeltRuleFallbackWhenStrictFlagsWithoutCSValid {
+  // CS_HARD|CS_KILL but missing CS_VALID -> falls to fallback branch.
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"cafebabe");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"cafebabe"}];
+
+  [self validateExecEvent:SNTActionRespondAllowNoCache
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(307, 1);
+               msg->event.exec.target->codesigning_flags =
+                   CS_SIGNED | CS_HARD | CS_KILL;  // no CS_VALID
+               msg->event.exec.target->executable->stat.st_dev = 17;
+               msg->event.exec.target->executable->stat.st_ino = 42;
+
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(msg->process->audit_token,
+                                              MakeSandboxRequest(17, 42, cdhash, @"cafebabe"));
+             }];
+}
+
+- (void)testSeatbeltRuleAuditTokenMismatchDenies {
+  OCMStub([self.mockFileInfo isMachO]).andReturn(YES);
+  OCMStub([self.mockFileInfo SHA256]).andReturn(@"a");
+
+  SNTRule* rule = [[SNTRule alloc] init];
+  rule.state = SNTRuleStateSeatbelt;
+  rule.type = SNTRuleTypeBinary;
+  [self stubRule:rule forIdentifiers:{.binarySHA256 = @"a"}];
+
+  [self validateExecEvent:SNTActionRespondDeny
+             messageSetup:^(es_message_t* msg) {
+               msg->process->audit_token = santa::MakeStubAuditToken(10, 1);
+
+               // Expectation registered under a different token (different pid).
+               audit_token_t other = santa::MakeStubAuditToken(20, 1);
+               const uint8_t cdhash[20] = {0};
+               _sandboxExpectations->Register(other, MakeSandboxRequest(0, 0, cdhash, nil));
+             }];
 }
 
 @end

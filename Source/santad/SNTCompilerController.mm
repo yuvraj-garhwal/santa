@@ -1,16 +1,17 @@
 /// Copyright 2017-2022 Google Inc. All rights reserved.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import "Source/santad/SNTCompilerController.h"
 
@@ -26,6 +27,7 @@
 #import "Source/common/SNTFileInfo.h"
 #import "Source/common/SNTLogging.h"
 #import "Source/common/SNTRule.h"
+#include "Source/common/String.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #import "Source/santad/SNTDatabaseController.h"
 #import "Source/santad/SNTDecisionCache.h"
@@ -36,28 +38,54 @@ using santa::Message;
 static const pid_t PID_MAX = 99999;
 static constexpr std::string_view kIgnoredCompilerProcessPathPrefix = "/dev/";
 
+// Tracks compiler PIDs using pidversion to prevent PID reuse attacks.
+//
+// Each slot stores the pidversion of the active compiler at that PID index, or 0
+// to indicate no compiler. This ensures that if a compiler exits and its EXIT
+// event is dropped by ES, a new process that reuses the same PID will not be
+// falsely treated as a compiler (since its pidversion will differ).
+//
+// Edge case: pidversion is a signed 32-bit kernel counter (incremented globally
+// via OSIncrementAtomic on each fork) that can wrap through all 2^32 values. If
+// a compiler happens to fork at the exact moment pidversion wraps to 0, the
+// stored value will be indistinguishable from "no compiler" — a false negative.
+// This requires ~2^32 forks (~62 days at a sustained ~800 fork/sec) and only
+// affects the single compiler instance at that moment. The failure mode is that
+// transitive rules are not created for that compiler's output, potentially
+// causing legitimate binaries to be blocked until the next compiler invocation
+// (which will have a non-zero pidversion). This is a correctness blip, not a
+// security issue, and is self-healing.
 @interface SNTCompilerController () {
-  std::atomic<bool> _compilerPIDs[PID_MAX];
+  std::atomic<int32_t> _compilerPIDs[PID_MAX];
 }
 @end
 
 @implementation SNTCompilerController
 
-- (BOOL)isCompiler:(const audit_token_t &)tok {
+- (BOOL)isCompiler:(const audit_token_t&)tok {
   pid_t pid = audit_token_to_pid(tok);
-  return pid >= 0 && pid < PID_MAX && self->_compilerPIDs[pid].load();
+  if (pid < 0 || pid >= PID_MAX) return NO;
+  int32_t stored = self->_compilerPIDs[pid].load(std::memory_order_relaxed);
+  if (stored == 0) return NO;
+  int32_t pidversion = audit_token_to_pidversion(tok);
+  if (stored == pidversion) return YES;
+  // Stale entry: the original compiler exited and the PID was recycled.
+  // Clear it eagerly so subsequent checks short-circuit on 0.
+  self->_compilerPIDs[pid].store(0, std::memory_order_relaxed);
+  return NO;
 }
 
-- (void)setProcess:(const audit_token_t &)tok isCompiler:(bool)isCompiler {
+- (void)setProcess:(const audit_token_t&)tok isCompiler:(bool)isCompiler {
   pid_t pid = audit_token_to_pid(tok);
   if (pid < 1) {
     LOGE(@"Unable to watch compiler pid=%d", pid);
   } else if (pid >= PID_MAX) {
     LOGE(@"Unable to watch compiler pid=%d >= PID_MAX(%d)", pid, PID_MAX);
   } else {
-    self->_compilerPIDs[pid].store(isCompiler);
+    int32_t val = isCompiler ? audit_token_to_pidversion(tok) : 0;
+    self->_compilerPIDs[pid].store(val, std::memory_order_relaxed);
     if (isCompiler) {
-      LOGD(@"Watching compiler pid=%d", pid);
+      LOGD(@"Watching compiler pid=%d pidver=%d", pid, val);
     }
   }
 }
@@ -65,21 +93,21 @@ static constexpr std::string_view kIgnoredCompilerProcessPathPrefix = "/dev/";
 // Adds a fake cached decision to SNTDecisionCache for pending files. If the file
 // is executed before we can create a transitive rule for it, then we can at
 // least log the pending decision info.
-- (void)saveFakeDecision:(SNTFileInfo *)fileInfo {
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] initWithVnode:fileInfo.vnode];
+- (void)saveFakeDecision:(SNTFileInfo*)fileInfo {
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] initWithVnode:fileInfo.vnode];
   cd.decision = SNTEventStateAllowPendingTransitive;
   cd.sha256 = @"pending";
   [[SNTDecisionCache sharedCache] cacheDecision:cd];
 }
 
-- (void)removeFakeDecision:(SNTFileInfo *)fileInfo {
+- (void)removeFakeDecision:(SNTFileInfo*)fileInfo {
   [[SNTDecisionCache sharedCache] forgetCachedDecisionForVnode:fileInfo.vnode];
 }
 
-- (BOOL)handleEvent:(const Message &)esMsg withLogger:(std::shared_ptr<Logger>)logger {
-  SNTFileInfo *targetFile;
-  NSString *targetPath;
-  NSError *error;
+- (BOOL)handleEvent:(const Message&)esMsg withLogger:(std::shared_ptr<Logger>)logger {
+  SNTFileInfo* targetFile;
+  NSString* targetPath;
+  NSError* error;
 
   switch (esMsg->event_type) {
     case ES_EVENT_TYPE_NOTIFY_CLOSE:
@@ -102,8 +130,8 @@ static constexpr std::string_view kIgnoredCompilerProcessPathPrefix = "/dev/";
         return NO;
       }
 
-      // Note: For RENAME events, we process the `source`. This is the one
-      // that we sould be creating transitive rules for, not the destination.
+      // Note: For RENAME events, we first attempt to process the `source`, but if that doesn't
+      // exist (e.g. the rename operation completed) we fall back to the `destination`.
       if (strncmp(kIgnoredCompilerProcessPathPrefix.data(), esMsg->event.rename.source->path.data,
                   kIgnoredCompilerProcessPathPrefix.length()) == 0) {
         return NO;
@@ -129,6 +157,30 @@ static constexpr std::string_view kIgnoredCompilerProcessPathPrefix = "/dev/";
       }
 
       break;
+    case ES_EVENT_TYPE_NOTIFY_CLONE:
+      if (![self isCompiler:esMsg->process->audit_token]) {
+        return NO;
+      }
+
+      // Note: For CLONE events, we first attempt to process the `source`. But if that doesn't
+      // exist (it normally will since clones are copies), we fall back to the `destination`.
+      if (strncmp(kIgnoredCompilerProcessPathPrefix.data(), esMsg->event.clone.source->path.data,
+                  kIgnoredCompilerProcessPathPrefix.length()) == 0) {
+        return NO;
+      }
+
+      targetFile = [[SNTFileInfo alloc] initWithEndpointSecurityFile:esMsg->event.clone.source
+                                                               error:&error];
+      if (!targetFile) {
+        LOGD(@"Unable to locate source file for clone event while creating transitive. Falling "
+             @"back to destination. Path: %s, Error: %@",
+             esMsg->event.clone.source->path.data, error);
+        targetPath = [NSString stringWithFormat:@"%s/%s", esMsg->event.clone.target_dir->path.data,
+                                                esMsg->event.clone.target_name.data];
+        targetFile = [[SNTFileInfo alloc] initWithPath:targetPath error:&error];
+      }
+
+      break;
     case ES_EVENT_TYPE_NOTIFY_EXIT:
       [self setProcess:esMsg->process->audit_token isCompiler:false];
       return YES;
@@ -150,8 +202,8 @@ static constexpr std::string_view kIgnoredCompilerProcessPathPrefix = "/dev/";
 // Assume that this method is called only when we already know that the writing process is a
 // compiler.  It checks if the closed file is executable, and if so, transitively allowlists it.
 // The passed in message contains the pid of the writing process and path of closed file.
-- (void)createTransitiveRule:(const Message &)esMsg
-                      target:(SNTFileInfo *)targetFile
+- (void)createTransitiveRule:(const Message&)esMsg
+                      target:(SNTFileInfo*)targetFile
                       logger:(std::shared_ptr<Logger>)logger {
   [self saveFakeDecision:targetFile];
 
@@ -159,14 +211,16 @@ static constexpr std::string_view kIgnoredCompilerProcessPathPrefix = "/dev/";
   if (targetFile.isExecutable) {
     // Check if there is an existing (non-transitive) rule for this file.  We leave existing rules
     // alone, so that a allowlist or blocklist rule can't be overwritten by a transitive one.
-    SNTRuleTable *ruleTable = [SNTDatabaseController ruleTable];
-    SNTRule *prevRule =
+    SNTRuleTable* ruleTable = [SNTDatabaseController ruleTable];
+    SNTRule* prevRule =
         [ruleTable executionRuleForIdentifiers:(struct RuleIdentifiers){
                                                    .binarySHA256 = targetFile.SHA256,
                                                }];
+    // Note: Don't overwrite existing rules, unless it was a transitive rule which is allowed
+    // in order to have timestamps updated.
     if (!prevRule || prevRule.state == SNTRuleStateAllowTransitive) {
       // Construct a new transitive allowlist rule for the executable.
-      SNTRule *rule = [[SNTRule alloc] initWithIdentifier:targetFile.SHA256
+      SNTRule* rule = [[SNTRule alloc] initWithIdentifier:targetFile.SHA256
                                                     state:SNTRuleStateAllowTransitive
                                                      type:SNTRuleTypeBinary];
 
@@ -175,15 +229,16 @@ static constexpr std::string_view kIgnoredCompilerProcessPathPrefix = "/dev/";
              targetFile.SHA256);
       } else {
         // Add the new rule to the rules database.
-        NSArray<NSError *> *errors;
+        NSArray<NSError*>* errors;
         if (![ruleTable addExecutionRules:@[ rule ]
                               ruleCleanup:SNTRuleCleanupNone
                                    errors:&errors]) {
-          for (NSError *error in errors) {
+          for (NSError* error in errors) {
             LOGE(@"Unable to add new transitive rule to database: %@", error.localizedDescription);
           }
         } else {
-          logger->LogAllowlist(esMsg, [targetFile.SHA256 UTF8String]);
+          logger->LogAllowlist(esMsg, santa::NSStringToUTF8StringView(targetFile.SHA256),
+                               santa::NSStringToUTF8StringView(targetFile.path));
         }
       }
     }

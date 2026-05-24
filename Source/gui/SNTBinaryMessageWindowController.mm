@@ -1,23 +1,23 @@
 /// Copyright 2015 Google Inc. All rights reserved.
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import "Source/gui/SNTBinaryMessageWindowController.h"
 #import "Source/gui/SNTAuthorizationHelper.h"
 #import "Source/gui/SNTBinaryMessageWindowView-Swift.h"
 
-#include <AppKit/AppKit.h>
+#import <AppKit/AppKit.h>
 #import <SecurityInterface/SFCertificatePanel.h>
 #include <dispatch/dispatch.h>
 
@@ -30,19 +30,19 @@
 @interface SNTBinaryMessageWindowController ()
 
 ///  The custom message to display for this event
-@property(copy) NSString *customMessage;
+@property(copy) NSString* customMessage;
 
 ///  The custom URL to use for this event
-@property(copy) NSString *customURL;
+@property(copy) NSString* customURL;
 
 @end
 
 @implementation SNTBinaryMessageWindowController
 
-- (instancetype)initWithEvent:(SNTStoredExecutionEvent *)event
-                    customMsg:(NSString *)message
-                    customURL:(NSString *)url
-                  configState:(SNTConfigState *)configState
+- (instancetype)initWithEvent:(SNTStoredExecutionEvent*)event
+                    customMsg:(NSString*)message
+                    customURL:(NSString*)url
+                  configState:(SNTConfigState*)configState
                         reply:(void (^)(BOOL))replyBlock {
   self = [super init];
   if (self) {
@@ -65,13 +65,13 @@
   [_progress removeObserver:self forKeyPath:@"fractionCompleted"];
 }
 
-- (void)observeValueForKeyPath:(NSString *)keyPath
+- (void)observeValueForKeyPath:(NSString*)keyPath
                       ofObject:(id)object
-                        change:(NSDictionary *)change
-                       context:(void *)context {
+                        change:(NSDictionary*)change
+                       context:(void*)context {
   if ([keyPath isEqualToString:@"fractionCompleted"]) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      NSProgress *progress = object;
+      NSProgress* progress = object;
       self.bundleProgress.fractionCompleted = progress.fractionCompleted;
     });
   }
@@ -95,6 +95,7 @@
              customURL:self.customURL
            configState:self.configState
         bundleProgress:self.bundleProgress
+           silenceable:([self messageHash] != nil)
        uiStateCallback:^(NSTimeInterval preventNotificationsPeriod) {
          self.silenceFutureNotificationsPeriod = preventNotificationsPeriod;
        }
@@ -105,8 +106,11 @@
   [super showWindow:sender];
 }
 
-- (NSString *)messageHash {
-  return self.event.fileSHA256;
+- (NSString*)messageHash {
+  // Don't return a bare "binary:" prefix when fileSHA256 is missing —
+  // that would silence every hash-less event under one shared key.
+  if (!self.event.fileSHA256.length) return nil;
+  return [@"binary:" stringByAppendingString:self.event.fileSHA256];
 }
 
 - (void)performSilentTouchIDAuthorization {
@@ -124,8 +128,8 @@
 
 #pragma mark Generated properties
 
-- (void)updateBlockNotification:(SNTStoredExecutionEvent *)event
-                 withBundleHash:(NSString *)bundleHash {
+- (void)updateBlockNotification:(SNTStoredExecutionEvent*)event
+                 withBundleHash:(NSString*)bundleHash {
   // UI updates must happen on the main thread.
   dispatch_async(dispatch_get_main_queue(), ^{
     if ([self.event.idx isEqual:event.idx]) {

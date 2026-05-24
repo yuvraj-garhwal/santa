@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,10 +12,12 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__COMMON__CEL__EVALUATOR_H
-#define SANTA__COMMON__CEL__EVALUATOR_H
+#ifndef SANTA_COMMON_CEL_EVALUATOR_H
+#define SANTA_COMMON_CEL_EVALUATOR_H
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "Source/common/cel/Activation.h"
 #include "Source/common/cel/CELProtoTraits.h"
@@ -35,50 +37,68 @@
 namespace santa {
 namespace cel {
 
+// Result of evaluating a CEL expression
+template <bool IsV2>
+struct EvaluationResult {
+  using Traits = CELProtoTraits<IsV2>;
+  using ReturnValue = typename Traits::ReturnValue;
+
+  ReturnValue value;
+  bool cacheable;
+  std::optional<uint64_t>
+      touchIDCooldownMinutes;  // nullopt = no caching (prompt every time)
+
+  EvaluationResult(ReturnValue v, bool c,
+                   std::optional<uint64_t> cooldown = std::nullopt)
+      : value(v), cacheable(c), touchIDCooldownMinutes(cooldown) {}
+};
+
 template <bool IsV2>
 class Evaluator {
  public:
   using Traits = CELProtoTraits<IsV2>;
   using ReturnValue = typename Traits::ReturnValue;
   using ActivationT = Activation<IsV2>;
+  using EvaluationResultT = EvaluationResult<IsV2>;
 
   static absl::StatusOr<std::unique_ptr<Evaluator>> Create();
 
   Evaluator(std::unique_ptr<::cel::Compiler> compiler,
             std::unique_ptr<google::protobuf::Arena> arena)
-      : arena_(std::move(arena)), compiler_(std::move(compiler)) {};
+      : compiler_(std::move(compiler)), compiler_arena_(std::move(arena)) {};
   ~Evaluator() = default;
 
-  Evaluator(Evaluator &&other) = default;
-  Evaluator &operator=(Evaluator &&rhs) = default;
+  Evaluator(Evaluator&& other) = default;
+  Evaluator& operator=(Evaluator&& rhs) = default;
 
   // Could be safe to implement these, but not currently needed
-  Evaluator(const Evaluator &other) = delete;
-  Evaluator &operator=(const Evaluator &other) = delete;
+  Evaluator(const Evaluator& other) = delete;
+  Evaluator& operator=(const Evaluator& other) = delete;
 
   // Compile a CEL expression from a string into an expression plan
-  // ready for evaluation. These expression plans could be cached but it's
-  // important that the compiled expression is not used after the Evaluator
-  // is destroyed.
+  // ready for evaluation. The caller-provided arena is used for constant
+  // folding and must outlive the returned expression plan.
   absl::StatusOr<std::unique_ptr<::google::api::expr::runtime::CelExpression>>
-  Compile(absl::string_view cel_expr);
+  Compile(absl::string_view cel_expr, google::protobuf::Arena* arena);
 
-  // Evaluate an expression plan with a SantaActivation object.
-  absl::StatusOr<std::pair<ReturnValue, bool>> Evaluate(
-      ::google::api::expr::runtime::CelExpression const *expression_plan,
-      const ActivationT &activation);
+  // Evaluate an expression plan with a SantaActivation object. The
+  // caller-provided arena is used for evaluation temporaries.
+  absl::StatusOr<EvaluationResultT> Evaluate(
+      ::google::api::expr::runtime::CelExpression const* expression_plan,
+      const ActivationT& activation, google::protobuf::Arena* arena);
 
-  // Convenience method that combines Compile() and Evaluate() into a single
-  // call.
-  absl::StatusOr<std::pair<ReturnValue, bool>> CompileAndEvaluate(
-      absl::string_view cel_expr, const ActivationT &activation);
+  // Compile and evaluate a CEL expression in a single call. Uses a
+  // stack-local arena internally so no allocations persist after return.
+  absl::StatusOr<EvaluationResultT> CompileAndEvaluate(
+      absl::string_view cel_expr, const ActivationT& activation);
 
  private:
-  std::unique_ptr<google::protobuf::Arena> arena_;
   std::unique_ptr<::cel::Compiler> compiler_;
+  std::unique_ptr<google::protobuf::Arena>
+      compiler_arena_;  // Kept alive for compiler type refs
 };
 
 }  // namespace cel
 }  // namespace santa
 
-#endif  // SANTA__COMMON__CEL__EVALUATOR_H
+#endif  // SANTA_COMMON_CEL_EVALUATOR_H

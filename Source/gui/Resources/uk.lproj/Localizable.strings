@@ -1,3 +1,6 @@
+/* Block reason suffix for rules that require a seatbelt sandbox ancestor */
+" (requires running under santactl sandbox)" = " (потрібен запуск під santactl sandbox)";
+
 /* Notification message shown when a known app has been unblocked */
 "%@ can now be run" = "%@ тепер можна запускати";
 
@@ -34,6 +37,15 @@
 /* No comment provided by engineer. */
 "Binary Path" = "Двійковий шлях";
 
+/* Block reason for binary rule match */
+"Binary rule" = "Правило бінарного файлу";
+
+/* No comment provided by engineer. */
+"Block Reason" = "Причина блокування";
+
+/* Block reason for blocked path regex match */
+"Blocked path regex" = "Заблокований шлях за regex";
+
 /* No comment provided by engineer. */
 "Bundle Hash" = "Пакетний хеш";
 
@@ -42,6 +54,15 @@
 
 /* No comment provided by engineer. */
 "CDHash" = "CDHash";
+
+/* Block reason for CDHash rule match */
+"CDHash rule" = "Правило CDHash";
+
+/* Block reason for CEL fallback rule match */
+"CEL fallback rule" = "Резервне правило CEL";
+
+/* Block reason for certificate rule match */
+"Certificate rule" = "Правило сертифіката";
 
 /* No comment provided by engineer. */
 "Clean Sync" = "Чиста синхронізація";
@@ -86,10 +107,16 @@
 "FS Type" = "Тип ФС";
 
 /* No comment provided by engineer. */
-"Label after time period picker" = "\U2800";
+"Label after time period picker (application)" = "\U2800";
 
 /* No comment provided by engineer. */
-"Label before time period picker" = "Запобігти майбутнім сповіщенням для цієї заявки для ";
+"Label after time period picker (mount)" = "\U2800";
+
+/* No comment provided by engineer. */
+"Label before time period picker (application)" = "Запобігти майбутнім сповіщенням для цієї заявки для ";
+
+/* No comment provided by engineer. */
+"Label before time period picker (mount)" = "Запобігти майбутнім сповіщенням для цього монтування протягом ";
 
 /* Label shown before company branding */
 "Managed by:" = "Керується:";
@@ -103,6 +130,9 @@
 /* No comment provided by engineer. */
 "Network Share" = "Мережевий ресурс";
 
+/* Block reason when no rule matched in lockdown mode */
+"No matching rule" = "Немає відповідного правила";
+
 /* Default text for Open button */
 "Open..." = "Відкрито...";
 
@@ -114,6 +144,9 @@
 
 /* No comment provided by engineer. */
 "Path Accessed" = "Шлях, до якого звернулися";
+
+/* Block reason when file path exceeds maximum length */
+"Path too long" = "Шлях занадто довгий";
 
 /* No comment provided by engineer. */
 "Publisher" = "Видавець";
@@ -149,10 +182,13 @@
 "Show menu bar icon" = "Показати іконку в рядку меню";
 
 /* No comment provided by engineer. */
-"Signing ID" = "Signing ID";
+"Signed" = "Підписано";
 
 /* No comment provided by engineer. */
-"Signed" = "Підписано";
+"Signing ID" = "Signing ID";
+
+/* Block reason for Signing ID rule match */
+"Signing ID rule" = "Правило Signing ID";
 
 /* Client mode change: LOCKDOWN */
 "Switching into Lockdown mode" = "Перехід у режим блокування";
@@ -174,6 +210,9 @@
 
 /* No comment provided by engineer. */
 "Team ID" = "ID команди";
+
+/* Block reason for Team ID rule match */
+"Team ID rule" = "Правило Team ID";
 
 /* No comment provided by engineer. */
 "The event upload failed. Please check your network connection and try again." = "Не вдалося завантажити подію. Будь ласка, перевірте підключення до мережі та спробуйте ще раз.";
@@ -202,10 +241,10 @@
 /* The default message to show the user when a program requires TouchID/password */
 "The following application requires authorization before it can be used" = "Наступна програма вимагає авторизації перед використанням";
 
-/* The default message to show the user when a USB device is blocked from mounting */
+/* The default message to show the user when a Removable Media (e.g. USB device) is blocked from mounting */
 "The following device has been blocked from mounting" = "Наступний пристрій заблоковано для встановлення";
 
-/* The default message to show the user when a USB device is remounted with reduced permissions */
+/* The default message to show the user when a Removable Media (e.g. USB device) is remounted with reduced permissions */
 "The following device has been remounted with reduced permissions" = "Наступний пристрій було перевстановлено зі зменшеними дозволами";
 
 /* The default message to show the user when a network share mount is blocked */
@@ -214,8 +253,14 @@
 /* No comment provided by engineer. */
 "unknown" = "невідомо";
 
+/* Block reason when decision state is unrecognized */
+"Unknown" = "Невідомо";
+
 /* No comment provided by engineer. */
 "User" = "Користувач";
 
 /* No comment provided by engineer. */
 "Version **%@**" = "Версія **%@**";
+
+/* Version in About view for Lite edition */
+"Version **%@** (Lite)" = "Версія **%@** (Lite)";

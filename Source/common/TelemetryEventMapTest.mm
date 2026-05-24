@@ -60,13 +60,14 @@ using santa::TelemetryEvent;
       {"LaunchItem", TelemetryEvent::kLaunchItem},
       {"TCCModification", TelemetryEvent::kTCCModification},
       {"XProtect", TelemetryEvent::kXProtect},
+      {"ProcSuspendResume", TelemetryEvent::kProcSuspendResume},
 
       // special cases
       {"none", TelemetryEvent::kNone},
       {"everything", TelemetryEvent::kEverything},
   };
 
-  for (const auto &[event_name, want] : eventNameToMask) {
+  for (const auto& [event_name, want] : eventNameToMask) {
     TelemetryEvent got =
         TelemetryConfigToBitmask(@[ [NSString stringWithUTF8String:event_name.data()] ]);
     XCTAssertEqual(got, want);
@@ -112,6 +113,7 @@ using santa::TelemetryEvent;
       {ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_REMOVE, TelemetryEvent::kLaunchItem},
       {ES_EVENT_TYPE_NOTIFY_XP_MALWARE_DETECTED, TelemetryEvent::kXProtect},
       {ES_EVENT_TYPE_NOTIFY_XP_MALWARE_REMEDIATED, TelemetryEvent::kXProtect},
+      {ES_EVENT_TYPE_NOTIFY_PROC_SUSPEND_RESUME, TelemetryEvent::kProcSuspendResume},
 #if HAVE_MACOS_15
       {ES_EVENT_TYPE_NOTIFY_GATEKEEPER_USER_OVERRIDE, TelemetryEvent::kGatekeeperOverride},
 #endif  // HAVE_MACOS_15

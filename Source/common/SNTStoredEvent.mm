@@ -1,5 +1,5 @@
 /// Copyright 2015 Google Inc. All rights reserved.
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -23,7 +23,7 @@
   return YES;
 }
 
-- (void)encodeWithCoder:(NSCoder *)coder {
+- (void)encodeWithCoder:(NSCoder*)coder {
   ENCODE(coder, idx);
   ENCODE(coder, occurrenceDate);
 }
@@ -37,7 +37,7 @@
   return self;
 }
 
-- (instancetype)initWithCoder:(NSCoder *)decoder {
+- (instancetype)initWithCoder:(NSCoder*)decoder {
   self = [super init];
   if (self) {
     DECODE(decoder, idx, NSNumber);
@@ -49,7 +49,7 @@
 - (BOOL)isEqual:(id)other {
   if (other == self) return YES;
   if (![other isKindOfClass:[SNTStoredEvent class]]) return NO;
-  SNTStoredEvent *o = other;
+  SNTStoredEvent* o = other;
   return [self.idx isEqual:o.idx];
 }
 
@@ -60,7 +60,7 @@
   return result;
 }
 
-- (NSString *)uniqueID {
+- (NSString*)uniqueID {
   [self doesNotRecognizeSelector:_cmd];
   return nil;
 }

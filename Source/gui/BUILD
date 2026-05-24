@@ -37,6 +37,7 @@ swift_library(
     module_name = "santa_gui_SNTMessageView",
     deps = [
         ":SNTAuthorizationHelper",
+        "//Source/common:SNTConfigBundle",
         "//Source/common:SNTConfigurator",
     ],
 )
@@ -49,6 +50,7 @@ swift_library(
         ":SNTMessageView",
         "//Source/common:MOLXPCConnection",
         "//Source/common:SNTConfigurator",
+        "//Source/common:SNTLiteDetector",
         "//Source/common:SNTXPCSyncServiceInterface",
     ],
 )
@@ -93,6 +95,7 @@ swift_library(
     deps = [
         ":SNTMessageView",
         "//Source/common:SNTBlockMessage_SantaGUI",
+        "//Source/common:SNTConfigBundle",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTDeviceEvent",
     ],
@@ -123,6 +126,22 @@ swift_library(
         "//Source/common:SNTBlockMessage_SantaGUI",
         "//Source/common:SNTConfigBundle",
         "//Source/common:SNTStoredNetworkMountEvent",
+    ],
+)
+
+objc_library(
+    name = "SNTSystemExtensionDelegate",
+    srcs = ["SNTSystemExtensionDelegate.mm"],
+    hdrs = ["SNTSystemExtensionDelegate.h"],
+    sdk_frameworks = [
+        "SystemExtensions",
+    ],
+    deps = [
+        "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTLogging",
+        "//Source/common:SNTXPCControlInterface",
+        "//Source/common:SNTXPCUnprivilegedControlInterface",
+        "@santanetd//src/santanetd:SNDFilterConfigurationHelper",
     ],
 )
 
@@ -164,6 +183,7 @@ objc_library(
         ":SNTFileAccessMessageWindowView",
         ":SNTFileInfoView",
         ":SNTNetworkMountMessageWindowView",
+        ":SNTSystemExtensionDelegate",
         "//Source/common:CertificateHelpers",
         "//Source/common:MOLCertificate",
         "//Source/common:MOLCodesignChecker",
@@ -175,6 +195,7 @@ objc_library(
         "//Source/common:SNTDeviceEvent",
         "//Source/common:SNTFileInfo",
         "//Source/common:SNTKVOManager",
+        "//Source/common:SNTLiteDetector",
         "//Source/common:SNTLogging",
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:SNTStoredFileAccessEvent",
@@ -194,6 +215,7 @@ macos_application(
         "//Source/santabundleservice": "MacOS",
         "//Source/santametricservice": "MacOS",
         "//Source/santasyncservice": "MacOS",
+        "@sleigh//:sleigh": "MacOS",
         "//Source/santad:com.northpolesec.santa.daemon": "Library/SystemExtensions",
         ":network_extension_bundle": "Library/SystemExtensions",
         "Resources/Fonts/StarJedi.ttf": ".",
@@ -218,7 +240,7 @@ macos_application(
     minimum_os_version = SANTA_MINIMUM_OS_VERSION,
     provisioning_profile = select({
         "//:adhoc_build": None,
-        "//conditions:default": "//profiles:santa_dev",
+        "//conditions:default": "@profiles//:santa_dev",
     }),
     resources = [
         "Resources/SantaLicense.txt",
@@ -239,6 +261,7 @@ swift_library(
         ":SNTDeviceMessageWindowView",
         ":SNTFileAccessMessageWindowView",
         ":SNTMessageView",
+        "//Source/common:SNTConfigBundle",
         "//Source/common:SNTDeviceEvent",
     ],
 )
@@ -273,10 +296,27 @@ santa_unit_test(
     ],
 )
 
+santa_unit_test(
+    name = "SNTSystemExtensionDelegateTest",
+    srcs = [
+        "SNTSystemExtensionDelegateTest.mm",
+    ],
+    sdk_frameworks = [
+        "SystemExtensions",
+    ],
+    deps = [
+        ":SNTSystemExtensionDelegate",
+        "//Source/common:SNTXPCControlInterface",
+        "//Source/common:TestUtils",
+        "@OCMock",
+    ],
+)
+
 test_suite(
     name = "unit_tests",
     tests = [
         ":SNTNotificationManagerTest",
+        ":SNTSystemExtensionDelegateTest",
     ],
     visibility = ["//:santa_package_group"],
 )

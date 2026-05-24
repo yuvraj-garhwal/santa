@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -18,18 +18,19 @@
 #import <Foundation/Foundation.h>
 
 #include <bsm/libbsm.h>
-#include <copyfile.h>
 #include <libproc.h>
 #include <pwd.h>
 #include <sys/param.h>
 #include <utmpx.h>
 
+#include <cstring>
 #include <memory>
 #include <set>
 #include <string>
 #include <utility>
 
 #include "Source/common/BranchPrediction.h"
+#include "Source/common/CodeSigningIdentifierUtils.h"
 #import "Source/common/MOLCodesignChecker.h"
 #include "Source/common/PrefixTree.h"
 #import "Source/common/SNTBlockMessage.h"
@@ -45,10 +46,12 @@
 #include "Source/common/SantaCache.h"
 #include "Source/common/SantaVnode.h"
 #include "Source/common/String.h"
+#include "Source/common/SystemResources.h"
 #include "Source/common/Unit.h"
+#include "Source/common/es/EndpointSecurityAPI.h"
+#include "Source/santad/CELActivation.h"
 #import "Source/santad/DataLayer/SNTEventTable.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EndpointSecurityAPI.h"
 #import "Source/santad/SNTDecisionCache.h"
 #import "Source/santad/SNTNotificationQueue.h"
 #import "Source/santad/SNTSyncdQueue.h"
@@ -63,12 +66,12 @@ using santa::Unit;
 static const size_t kMaxAllowedPathLength = MAXPATHLEN - 1;  // -1 to account for null terminator
 
 @interface SNTExecutionController ()
-@property SNTEventTable *eventTable;
-@property SNTNotificationQueue *notifierQueue;
-@property SNTPolicyProcessor *policyProcessor;
-@property(readwrite) SNTRuleTable *ruleTable;
-@property SNTSyncdQueue *syncdQueue;
-@property SNTMetricCounter *events;
+@property SNTEventTable* eventTable;
+@property SNTNotificationQueue* notifierQueue;
+@property SNTPolicyProcessor* policyProcessor;
+@property(readwrite) SNTRuleTable* ruleTable;
+@property SNTSyncdQueue* syncdQueue;
+@property SNTMetricCounter* events;
 @property santa::ProcessControlBlock processControlBlock;
 
 @property dispatch_queue_t eventQueue;
@@ -84,6 +87,8 @@ static SNTEventState BlockToAllowDecision(SNTEventState blockDecision) {
     case SNTEventStateBlockTeamID: return SNTEventStateAllowTeamID;
     case SNTEventStateBlockSigningID: return SNTEventStateAllowSigningID;
     case SNTEventStateBlockCDHash: return SNTEventStateAllowCDHash;
+    case SNTEventStateBlockBundleID: return SNTEventStateAllowBundleID;
+    case SNTEventStateBlockCELFallback: return SNTEventStateAllowCELFallback;
     case SNTEventStateBlockLongPath: return SNTEventStateAllowUnknown;  // No direct equivalent
     default: return SNTEventStateAllowUnknown;
   }
@@ -93,26 +98,29 @@ static SNTEventState BlockToAllowDecision(SNTEventState blockDecision) {
   LogExecutionBlock _logger;
   std::shared_ptr<TTYWriter> _ttyWriter;
   std::unique_ptr<SantaCache<std::pair<pid_t, int>, bool>> _procSignalCache;
-}
 
-static NSString *const kPrinterProxyPreMonterey =
-    (@"/System/Library/Frameworks/Carbon.framework/Versions/Current/"
-     @"Frameworks/Print.framework/Versions/Current/Plugins/PrinterProxy.app/"
-     @"Contents/MacOS/PrinterProxy");
-static NSString *const kPrinterProxyPostMonterey =
-    (@"/System/Library/PrivateFrameworks/PrintingPrivate.framework/"
-     @"Versions/Current/Plugins/PrinterProxy.app/Contents/MacOS/PrinterProxy");
+  // Cache of TouchID approvals: SHA-256 (as std::string) -> timestamp (nanoseconds since boot)
+  // Note: We use std::string instead of NSString* because SantaCache uses == for key comparison,
+  // which would compare pointer addresses for NSString*, not string contents.
+  std::unique_ptr<SantaCache<std::string, uint64_t>> _touchIDApprovalCache;
+
+  std::shared_ptr<santa::santad::process_tree::ProcessTree> _processTree;
+  std::shared_ptr<santa::SandboxExpectations> _sandboxExpectations;
+}
 
 #pragma mark Initializers
 
-- (instancetype)initWithRuleTable:(SNTRuleTable *)ruleTable
-                       eventTable:(SNTEventTable *)eventTable
-                    notifierQueue:(SNTNotificationQueue *)notifierQueue
-                       syncdQueue:(SNTSyncdQueue *)syncdQueue
+- (instancetype)initWithRuleTable:(SNTRuleTable*)ruleTable
+                       eventTable:(SNTEventTable*)eventTable
+                    notifierQueue:(SNTNotificationQueue*)notifierQueue
+                       syncdQueue:(SNTSyncdQueue*)syncdQueue
                            logger:(LogExecutionBlock)logger
                         ttyWriter:(std::shared_ptr<TTYWriter>)ttyWriter
-                  policyProcessor:(SNTPolicyProcessor *)policyProcessor
-              processControlBlock:(santa::ProcessControlBlock)processControlBlock {
+                  policyProcessor:(SNTPolicyProcessor*)policyProcessor
+              processControlBlock:(santa::ProcessControlBlock)processControlBlock
+                      processTree:
+                          (std::shared_ptr<santa::santad::process_tree::ProcessTree>)processTree
+              sandboxExpectations:(std::shared_ptr<santa::SandboxExpectations>)sandboxExpectations {
   self = [super init];
   if (self) {
     _ruleTable = ruleTable;
@@ -123,7 +131,10 @@ static NSString *const kPrinterProxyPostMonterey =
     _ttyWriter = std::move(ttyWriter);
     _policyProcessor = policyProcessor;
     _procSignalCache = std::make_unique<SantaCache<std::pair<pid_t, int>, bool>>(100000);
+    _touchIDApprovalCache = std::make_unique<SantaCache<std::string, uint64_t>>(100);
     _processControlBlock = processControlBlock;
+    _processTree = std::move(processTree);
+    _sandboxExpectations = std::move(sandboxExpectations);
 
     _eventQueue =
         dispatch_queue_create("com.northpolesec.santa.daemon.event_upload", DISPATCH_QUEUE_SERIAL);
@@ -132,7 +143,7 @@ static NSString *const kPrinterProxyPostMonterey =
     // Not doing this causes a deadlock as establishing this link goes through xpcproxy.
     (void)[[MOLCodesignChecker alloc] initWithSelf];
 
-    SNTMetricSet *metricSet = [SNTMetricSet sharedInstance];
+    SNTMetricSet* metricSet = [SNTMetricSet sharedInstance];
     _events = [metricSet counterWithName:@"/santa/events"
                               fieldNames:@[ @"action_response" ]
                                 helpText:@"Events processed by Santa per response"];
@@ -141,7 +152,7 @@ static NSString *const kPrinterProxyPostMonterey =
 }
 
 - (void)incrementEventCounters:(SNTEventState)eventType {
-  const NSString *eventTypeStr;
+  const NSString* eventTypeStr;
 
   switch (eventType) {
     case SNTEventStateBlockBinary: eventTypeStr = kBlockBinary; break;
@@ -155,6 +166,8 @@ static NSString *const kPrinterProxyPostMonterey =
     case SNTEventStateAllowSigningID: eventTypeStr = kAllowSigningID; break;
     case SNTEventStateBlockCDHash: eventTypeStr = kBlockCDHash; break;
     case SNTEventStateAllowCDHash: eventTypeStr = kAllowCDHash; break;
+    case SNTEventStateBlockBundleID: eventTypeStr = kBlockBundleID; break;
+    case SNTEventStateAllowBundleID: eventTypeStr = kAllowBundleID; break;
     case SNTEventStateBlockScope: eventTypeStr = kBlockScope; break;
     case SNTEventStateAllowScope: eventTypeStr = kAllowScope; break;
     case SNTEventStateBlockUnknown: eventTypeStr = kBlockUnknown; break;
@@ -164,15 +177,18 @@ static NSString *const kPrinterProxyPostMonterey =
     case SNTEventStateAllowCompilerSigningID: eventTypeStr = kAllowCompilerSigningID; break;
     case SNTEventStateAllowTransitive: eventTypeStr = kAllowTransitive; break;
     case SNTEventStateBlockLongPath: eventTypeStr = kBlockLongPath; break;
+    case SNTEventStateBlockCELFallback: eventTypeStr = kBlockCELFallback; break;
+    case SNTEventStateAllowCELFallback: eventTypeStr = kAllowCELFallback; break;
+    case SNTEventStateAllowPlatform: eventTypeStr = kAllowPlatform; break;
     default: eventTypeStr = kUnknownEventState; break;
   }
 
-  [_events incrementForFieldValues:@[ (NSString *)eventTypeStr ]];
+  [_events incrementForFieldValues:@[ (NSString*)eventTypeStr ]];
 }
 
 #pragma mark Binary Validation
 
-- (bool)synchronousShouldProcessExecEvent:(const Message &)esMsg {
+- (bool)synchronousShouldProcessExecEvent:(const Message&)esMsg {
   if (unlikely(esMsg->event_type != ES_EVENT_TYPE_AUTH_EXEC)) {
     LOGE(@"Attempt to validate unhandled event. Event type: %d", esMsg->event_type);
     [NSException
@@ -180,12 +196,12 @@ static NSString *const kPrinterProxyPostMonterey =
         format:@"synchronousShouldProcessExecEvent: Unexpected event type: %d", esMsg->event_type];
   }
 
-  const es_process_t *targetProc = esMsg->event.exec.target;
+  const es_process_t* targetProc = esMsg->event.exec.target;
 
   if (targetProc->executable->path.length > kMaxAllowedPathLength ||
       targetProc->executable->path_truncated) {
     // Store a SNTCachedDecision so that this event gets properly logged
-    SNTCachedDecision *cd =
+    SNTCachedDecision* cd =
         [[SNTCachedDecision alloc] initWithEndpointSecurityFile:targetProc->executable];
     cd.decision = SNTEventStateBlockLongPath;
     cd.customMsg = [NSString stringWithFormat:@"Path exceeded max length for processing (%zu)",
@@ -207,7 +223,9 @@ static NSString *const kPrinterProxyPostMonterey =
   return YES;
 }
 
-- (void)validateExecEvent:(const Message &)esMsg postAction:(bool (^)(SNTAction))postAction {
+- (void)validateExecEvent:(const Message&)esMsg
+           cachedDecision:(SNTCachedDecision*)existingDecision
+               postAction:(bool (^)(SNTAction, SNTCachedDecision*))postAction {
   if (unlikely(esMsg->event_type != ES_EVENT_TYPE_AUTH_EXEC)) {
     // Programming error. Bail.
     LOGE(@"Attempt to validate non-EXEC event. Event type: %d", esMsg->event_type);
@@ -216,51 +234,98 @@ static NSString *const kPrinterProxyPostMonterey =
         format:@"validateExecEvent:postAction: Unexpected event type: %d", esMsg->event_type];
   }
 
-  SNTConfigurator *config = [SNTConfigurator configurator];
-  SNTConfigState *configState = [[SNTConfigState alloc] initWithConfig:config];
+  SNTConfigurator* config = [SNTConfigurator configurator];
+  SNTConfigState* configState = [[SNTConfigState alloc] initWithConfig:config];
 
-  const es_process_t *targetProc = esMsg->event.exec.target;
+  const es_process_t* targetProc = esMsg->event.exec.target;
 
   // Get info about the file. If we can't get this info, respond appropriately and log an error.
-  NSError *fileInfoError;
-  SNTFileInfo *binInfo = [[SNTFileInfo alloc] initWithEndpointSecurityFile:targetProc->executable
+  NSError* fileInfoError;
+  SNTFileInfo* binInfo = [[SNTFileInfo alloc] initWithEndpointSecurityFile:targetProc->executable
                                                                      error:&fileInfoError];
   if (unlikely(!binInfo)) {
     if (config.failClosed) {
       LOGE(@"Failed to read file %@: %@ and denying action", @(targetProc->executable->path.data),
            fileInfoError.localizedDescription);
-      postAction(SNTActionRespondDeny);
-      [self.events incrementForFieldValues:@[ (NSString *)kDenyNoFileInfo ]];
+      postAction(SNTActionRespondDeny, nil);
+      [self.events incrementForFieldValues:@[ (NSString*)kDenyNoFileInfo ]];
     } else {
       LOGE(@"Failed to read file %@: %@ but allowing action", @(targetProc->executable->path.data),
            fileInfoError.localizedDescription);
-      postAction(SNTActionRespondAllow);
-      [self.events incrementForFieldValues:@[ (NSString *)kAllowNoFileInfo ]];
+      postAction(SNTActionRespondAllow, nil);
+      [self.events incrementForFieldValues:@[ (NSString*)kAllowNoFileInfo ]];
     }
-    return;
-  }
-
-  // PrinterProxy workaround, see description above the method for more details.
-  if ([self printerProxyWorkaround:binInfo]) {
-    postAction(SNTActionRespondDeny);
-    [self.events incrementForFieldValues:@[ (NSString *)kBlockPrinterWorkaround ]];
     return;
   }
 
   // TODO(markowsky): Maybe add a metric here for how many large executables we're seeing.
   // if (binInfo.fileSize > SomeUpperLimit) ...
 
-  SNTCachedDecision *cd = [self.policyProcessor
-      decisionForFileInfo:binInfo
-            targetProcess:targetProc
-              configState:configState
-       activationCallback:[self
-                              createActivationBlockForMessage:esMsg
-                                                    andCSInfo:[binInfo
-                                                                  codesignCheckerWithError:NULL]]];
+  // When re-evaluating with a cached decision, use the pre-computed signing
+  // metadata to avoid expensive codesign verification.
+  ActivationCallbackBlock activationBlock =
+      existingDecision
+          ? santa::CreateCELActivationBlock(
+                esMsg, existingDecision.rawSigningID, existingDecision.teamID,
+                existingDecision.platformBinary, existingDecision.signingTime,
+                existingDecision.secureSigningTime, existingDecision.rawEntitlements, _processTree)
+          : santa::CreateCELActivationBlock(esMsg, [binInfo codesignCheckerWithError:NULL],
+                                            _processTree);
+
+  SNTCachedDecision* cd = [self.policyProcessor decisionForFileInfo:binInfo
+                                                      targetProcess:targetProc
+                                                        configState:configState
+                                                 activationCallback:activationBlock
+                                                     cachedDecision:existingDecision];
 
   cd.codesigningFlags = targetProc->codesigning_flags;
   cd.vnodeId = SantaVnode::VnodeForFile(targetProc->executable);
+
+  // Seatbelt expectation check: the sandboxed exec is authorized iff
+  // santactl pre-registered an expectation for the caller's audit token,
+  // and the expectation matches the exec target under one of two modes:
+  //   * Strict (CS_VALID & (CS_HARD|CS_KILL)): the kernel refuses or kills
+  //     on any page-hash mismatch (verified against XNU cs_invalid_page),
+  //     so cdhash is a strong binding to executed content.
+  //   * Fallback: the kernel does not enforce page integrity, so binary
+  //     identity is verified via (dev, ino, sha256). `(dev, ino)` binds
+  //     the exec'd vnode to the inode santactl pinned; sha256 binds
+  //     content at santad's read time to santactl's hash. This matches
+  //     Santa's posture for every other rule state (see SNTPolicyProcessor).
+  // No expectation -> deny.
+  //
+  // Cache safety: flipping the decision here must not let a later exec of
+  // the same vnode be auto-allowed without re-checking its expectation.
+  // SNTPolicyProcessor sets cd.cacheable=NO for every SEATBELT rule hit,
+  // so the action below becomes SNTActionRespondAllowNoCache rather than
+  // SNTActionRespondAllow.
+  if (cd.seatbeltRequired) {
+    auto maybeExp = _sandboxExpectations->Consume(esMsg->process->audit_token);
+    bool authorized = false;
+
+    if (!maybeExp) {
+      cd.decisionExtra = @"Binary requires seatbelt sandbox but no expectation was registered";
+    } else {
+      if (santa::CdhashStrictlyEnforced(targetProc->codesigning_flags)) {
+        authorized = memcmp(maybeExp->cdhash.data(), targetProc->cdhash, CS_CDHASH_LEN) == 0;
+      } else {
+        authorized = maybeExp->dev == targetProc->executable->stat.st_dev &&
+                     maybeExp->ino == targetProc->executable->stat.st_ino && cd.sha256.length > 0 &&
+                     !maybeExp->sha256.empty() &&
+                     santa::NSStringToUTF8String(cd.sha256) == maybeExp->sha256;
+      }
+
+      if (!authorized) {
+        // Intentionally opaque: distinguishing which specific check failed
+        // would give an attacker a tuning signal.
+        cd.decisionExtra = @"Seatbelt expectation verification failed";
+      }
+    }
+
+    if (authorized) {
+      cd.decision = BlockToAllowDecision(cd.decision);
+    }
+  }
 
   // Formulate an initial action from the decision.
   SNTAction action = (SNTEventStateAllow & cd.decision)
@@ -284,6 +349,27 @@ static NSString *const kPrinterProxyPostMonterey =
   BOOL stoppedProc = false;
   std::pair<pid_t, int> pidAndVersion =
       std::make_pair(newProcPid, audit_token_to_pidversion(targetProc->audit_token));
+
+  // Check TouchID approval cache before prompting - only if cooldown was specified
+  if (cd.holdAndAsk && cd.sha256 && cd.touchIDCooldownMinutes != nil) {
+    uint64_t cooldownMinutes = [cd.touchIDCooldownMinutes unsignedLongLongValue];
+    if (cooldownMinutes > 0) {
+      uint64_t cachedTimestamp = _touchIDApprovalCache->get(santa::NSStringToUTF8String(cd.sha256));
+      if (cachedTimestamp > 0) {
+        uint64_t expiryTime = cachedTimestamp + (cooldownMinutes * 60 * NSEC_PER_SEC);
+        if (GetCurrentUptime() < expiryTime) {
+          // Cache hit - skip TouchID prompt
+          cd.holdAndAsk = NO;
+          cd.decisionExtra = @"TouchID Cached";
+          cd.decision = BlockToAllowDecision(cd.decision);
+          action = (cd.cacheable ? SNTActionRespondAllow : SNTActionRespondAllowNoCache);
+          // Update the cached decision with the new state
+          [[SNTDecisionCache sharedCache] cacheDecision:cd];
+        }
+      }
+    }
+  }
+
   // Only allow a user in standalone mode to override a block if an
   // explicit block rule is not set when using a sync service.
   if (cd.holdAndAsk) {
@@ -294,10 +380,10 @@ static NSString *const kPrinterProxyPostMonterey =
     // binary outside of the auth flow will be blocked.
     _procSignalCache->set(pidAndVersion, true);
     stoppedProc = self.processControlBlock(newProcPid, ProcessControl::Suspend);
-    postAction(SNTActionRespondHold);
+    postAction(SNTActionRespondHold, cd);
   } else {
     // Respond with the decision.
-    postAction(action);
+    postAction(action, cd);
   }
 
   // Increment metric counters
@@ -306,14 +392,18 @@ static NSString *const kPrinterProxyPostMonterey =
   // Log to database if necessary.
   if (config.enableAllEventUpload ||
       (cd.decision == SNTEventStateAllowUnknown && !config.disableUnknownEventUpload) ||
-      (cd.decision & SNTEventStateAllow) == 0) {
-    SNTStoredExecutionEvent *se = [[SNTStoredExecutionEvent alloc] init];
+      cd.auditReturn || (cd.decision & SNTEventStateAllow) == 0) {
+    SNTStoredExecutionEvent* se = [[SNTStoredExecutionEvent alloc] init];
     se.occurrenceDate = [[NSDate alloc] init];
     se.fileSHA256 = cd.sha256;
     se.filePath = binInfo.path;
     se.decision = cd.decision;
+    se.auditReturn = cd.auditReturn;
     se.holdAndAsk = cd.holdAndAsk;
     se.silentTouchID = cd.silentTouchID;
+    se.seatbeltRequired = cd.seatbeltRequired;
+    se.staticRule = cd.staticRule;
+    se.ruleId = cd.ruleId;
 
     se.signingChain = cd.certChain;
     se.teamID = cd.teamID;
@@ -341,7 +431,7 @@ static NSString *const kPrinterProxyPostMonterey =
     }
 
     // User data
-    struct passwd *user = getpwuid(audit_token_to_ruid(targetProc->audit_token));
+    struct passwd* user = getpwuid(audit_token_to_ruid(targetProc->audit_token));
     if (user) se.executingUser = @(user->pw_name);
     NSArray *loggedInUsers, *currentSessions;
     [self loggedInUsers:&loggedInUsers sessions:&currentSessions];
@@ -379,7 +469,7 @@ static NSString *const kPrinterProxyPostMonterey =
       }
 
       if (!cd.silentBlock) {
-        _ttyWriter->Write(targetProc, ^NSString * {
+        _ttyWriter->Write(targetProc, ^NSString* {
           if (cd.holdAndAsk) {
             if (stoppedProc) {
               return @"---\n\033[1mSanta\033[0m\n\nHolding execution of this "
@@ -391,21 +481,23 @@ static NSString *const kPrinterProxyPostMonterey =
           }
 
           // Let the user know what happened on the terminal
-          NSAttributedString *s = [SNTBlockMessage attributedBlockMessageForEvent:se
+          NSAttributedString* s = [SNTBlockMessage attributedBlockMessageForEvent:se
                                                                     customMessage:cd.customMsg];
 
-          NSMutableString *msg = [NSMutableString stringWithCapacity:1024];
+          NSMutableString* msg = [NSMutableString stringWithCapacity:1024];
           // Escape sequences `\033[1m` and `\033[0m` begin/end bold lettering
           [msg appendFormat:@"\n\033[1mSanta\033[0m\n\n%@\n\n", s.string];
-          [msg appendFormat:@"\033[1mPath:      \033[0m %@\n"
+          [msg appendFormat:@"\033[1mReason:    \033[0m %@\n"
+                            @"\033[1mPath:      \033[0m %@\n"
                             @"\033[1mIdentifier:\033[0m %@\n"
                             @"\033[1mParent:    \033[0m %@ (%@)\n\n",
-                            se.filePath, se.fileSHA256, se.parentName, se.ppid];
-          NSURL *detailURL =
+                            [SNTBlockMessage blockReasonForEvent:se], se.filePath, se.fileSHA256,
+                            se.parentName, se.ppid];
+          NSURL* detailURL =
               [SNTBlockMessage eventDetailURLForEvent:se
                                             customURL:(cd.customURL ?: config.eventDetailURL)];
           if (detailURL) {
-            [msg appendFormat:@"More info:\n%@\n\n", detailURL.absoluteString];
+            [msg appendFormat:@"More info:\n%@\n", detailURL.absoluteString];
           }
           return msg;
         });
@@ -431,6 +523,14 @@ static NSString *const kPrinterProxyPostMonterey =
               // preserving the rule type (e.g., BlockSigningID -> AllowSigningID)
               cd.decision = BlockToAllowDecision(cd.decision);
               cd.decisionExtra = @"TouchID Approved";
+
+              // Cache the TouchID approval so subsequent executions within the cooldown period
+              // don't require re-authorization - only if cooldown was specified and > 0
+              if (cd.sha256 && cd.touchIDCooldownMinutes != nil &&
+                  [cd.touchIDCooldownMinutes unsignedLongLongValue] > 0) {
+                std::string sha256Key = santa::NSStringToUTF8String(cd.sha256);
+                self->_touchIDApprovalCache->set(sha256Key, GetCurrentUptime());
+              }
 
               if (stoppedProc) {
                 _ttyWriter->Write(targetProc, @"Authorized, allowing execution\n---\n\n");
@@ -458,7 +558,7 @@ static NSString *const kPrinterProxyPostMonterey =
             self->_logger(std::move(esMsgCopy));
 
             _procSignalCache->remove(pidAndVersion);
-            postAction(authenticated ? SNTActionHoldAllowed : SNTActionHoldDenied);
+            postAction(authenticated ? SNTActionHoldAllowed : SNTActionHoldDenied, cd);
           };
         }
 
@@ -475,7 +575,7 @@ static NSString *const kPrinterProxyPostMonterey =
 
 #pragma mark Signal Validation
 
-- (void)validateSuspendResumeEvent:(const santa::Message &)esMsg
+- (void)validateSuspendResumeEvent:(const santa::Message&)esMsg
                         postAction:(void (^)(bool))postAction {
   audit_token_t at = esMsg->event.proc_suspend_resume.target->audit_token;
   pid_t pid = audit_token_to_pid(at);
@@ -488,60 +588,16 @@ static NSString *const kPrinterProxyPostMonterey =
 
 #pragma mark Helpers
 
-/**
-  Workaround for issue with PrinterProxy.app.
+- (void)loggedInUsers:(NSArray**)users sessions:(NSArray**)sessions {
+  NSMutableSet* loggedInUsers = [NSMutableSet set];
+  NSMutableArray* loggedInHosts = [NSMutableArray array];
 
-  Every time a new printer is added to the machine, a copy of the PrinterProxy.app is copied from
-  the Print.framework to ~/Library/Printers with the name of the printer as the name of the app.
-  The binary inside is changed slightly (in a way that is unique to the printer name) and then
-  re-signed with an adhoc signature. I don't know why this is done but it seems that the binary
-  itself doesn't need to be changed as copying the old one back in-place seems to work,
-  so that's what we do.
-
-  If this workaround is applied the decision request is not responded to as the existing request
-  is invalidated when the file is closed which will trigger a brand new request coming from the
-  kernel.
-
-  @param fi SNTFileInfo object for the binary being executed.
-  @return YES if the workaround was applied, NO otherwise.
-*/
-- (BOOL)printerProxyWorkaround:(SNTFileInfo *)fi {
-  if ([fi.path hasSuffix:@"/Contents/MacOS/PrinterProxy"] &&
-      [fi.path containsString:@"Library/Printers"]) {
-    SNTFileInfo *proxyFi = [self printerProxyFileInfo];
-    if ([proxyFi.SHA256 isEqual:fi.SHA256]) return NO;
-
-    copyfile_flags_t copyflags = COPYFILE_ALL | COPYFILE_UNLINK;
-    if (copyfile(proxyFi.path.UTF8String, fi.path.UTF8String, NULL, copyflags) != 0) {
-      LOGE(@"Failed to apply PrinterProxy workaround for %@", fi.path);
-    } else {
-      LOGI(@"PrinterProxy workaround applied to: %@", fi.path);
-    }
-
-    return YES;
-  }
-  return NO;
-}
-
-/**
-  Returns an SNTFileInfo for the system PrinterProxy path on this system.
-*/
-- (SNTFileInfo *)printerProxyFileInfo {
-  SNTFileInfo *proxyInfo = [[SNTFileInfo alloc] initWithPath:kPrinterProxyPostMonterey];
-  if (!proxyInfo) proxyInfo = [[SNTFileInfo alloc] initWithPath:kPrinterProxyPreMonterey];
-  return proxyInfo;
-}
-
-- (void)loggedInUsers:(NSArray **)users sessions:(NSArray **)sessions {
-  NSMutableSet *loggedInUsers = [NSMutableSet set];
-  NSMutableArray *loggedInHosts = [NSMutableArray array];
-
-  struct utmpx *nxt;
+  struct utmpx* nxt;
   while ((nxt = getutxent())) {
     if (nxt->ut_type != USER_PROCESS) continue;
 
-    NSString *userName = @(nxt->ut_user);
-    NSString *sessionName;
+    NSString* userName = @(nxt->ut_user);
+    NSString* sessionName;
     if (strnlen(nxt->ut_host, 1) > 0) {
       sessionName = [NSString stringWithFormat:@"%@@%s", userName, nxt->ut_host];
     } else {
@@ -558,9 +614,9 @@ static NSString *const kPrinterProxyPostMonterey =
 }
 
 // Creates a rule for the binary that was allowed by the user in standalone mode.
-- (void)createRuleForStandaloneModeEvent:(SNTStoredExecutionEvent *)se {
+- (void)createRuleForStandaloneModeEvent:(SNTStoredExecutionEvent*)se {
   SNTRuleType ruleType;
-  NSString *ruleIdentifier;
+  NSString* ruleIdentifier;
   SNTRuleState newRuleState;
 
   if (se.signingStatus == SNTSigningStatusProduction && se.signingID) {
@@ -577,11 +633,11 @@ static NSString *const kPrinterProxyPostMonterey =
     return;
   }
 
-  NSString *commentStr = [NSString stringWithFormat:@"%@", se.filePath];
+  NSString* commentStr = [NSString stringWithFormat:@"%@", se.filePath];
 
   // Add rule to allow binary same as santactl rule.
-  NSError *err;
-  SNTRule *newRule = [[SNTRule alloc] initWithIdentifier:ruleIdentifier
+  NSError* err;
+  SNTRule* newRule = [[SNTRule alloc] initWithIdentifier:ruleIdentifier
                                                    state:newRuleState
                                                     type:ruleType
                                                customMsg:nil
@@ -589,6 +645,8 @@ static NSString *const kPrinterProxyPostMonterey =
                                                timestamp:[[NSDate now] timeIntervalSince1970]
                                                  comment:commentStr
                                                  celExpr:nil
+                                          seatbeltPolicy:nil
+                                                  ruleId:0
                                                    error:&err];
   if (err) {
     LOGE(@"Failed to add rule in standalone mode for %@: %@", se.filePath,
@@ -596,14 +654,14 @@ static NSString *const kPrinterProxyPostMonterey =
     return;
   }
 
-  NSArray<NSError *> *errors;
+  NSArray<NSError*>* errors;
   BOOL success = [self.ruleTable addExecutionRules:@[ newRule ]
                                        ruleCleanup:SNTRuleCleanupNone
                                             errors:&errors];
   if (errors.count > 0 || !success) {
     LOGW(@"%@ encountered while adding a rule in standalone mode for: %@:",
          success ? @"Issues" : @"Errors", se.filePath);
-    for (NSError *error in errors) {
+    for (NSError* error in errors) {
       LOGE(@"\t %@", error.localizedDescription);
     }
   }
@@ -611,56 +669,8 @@ static NSString *const kPrinterProxyPostMonterey =
   // TODO: Notify the sync service of the new rule.
 }
 
-// Create a block that returns a santa::cel::Activation object for the given Message
-// and MOLCodesignChecker object. The block defines a bool parameter that determines
-// whether to create a v1 or v2 activation object.
-//
-// Note: The returned block captures a reference to the Message object and must
-// not use it after the Message object is destroyed. Care must be taken to not
-// use this in an asynchronous context outside of the evaluation of that execution.
-- (ActivationCallbackBlock)createActivationBlockForMessage:(const santa::Message &)esMsg
-                                                 andCSInfo:(nullable MOLCodesignChecker *)csInfo {
-  std::shared_ptr<santa::EndpointSecurityAPI> esApi = esMsg.ESAPI();
-
-  return ^std::unique_ptr<::google::api::expr::runtime::BaseActivation>(bool useV2) {
-    auto makeActivation =
-        [&]<bool IsV2>() -> std::unique_ptr<::google::api::expr::runtime::BaseActivation> {
-      using Traits = santa::cel::CELProtoTraits<IsV2>;
-      using ExecutableFileT = typename Traits::ExecutableFileT;
-
-      auto f = std::make_unique<ExecutableFileT>();
-
-      if (csInfo.signingTime) {
-        f->mutable_signing_time()->set_seconds(csInfo.signingTime.timeIntervalSince1970);
-      }
-      if (csInfo.secureSigningTime) {
-        f->mutable_secure_signing_time()->set_seconds(
-            csInfo.secureSigningTime.timeIntervalSince1970);
-      }
-
-      return std::make_unique<santa::cel::Activation<IsV2>>(
-          std::move(f),
-          ^std::vector<std::string>() {
-            return esApi->ExecArgs(&esMsg->event.exec);
-          },
-          ^std::map<std::string, std::string>() {
-            return esApi->ExecEnvs(&esMsg->event.exec);
-          },
-          ^uid_t() {
-            return audit_token_to_euid(esMsg->event.exec.target->audit_token);
-          },
-          ^std::string() {
-            es_file_t *f = esMsg->event.exec.cwd;
-            return std::string(f->path.data, f->path.length);
-          });
-    };
-
-    if (useV2) {
-      return makeActivation.operator()<true>();
-    } else {
-      return makeActivation.operator()<false>();
-    }
-  };
+- (void)flushTouchIDApprovalCache {
+  _touchIDApprovalCache->clear();
 }
 
 @end

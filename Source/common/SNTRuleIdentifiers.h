@@ -1,11 +1,11 @@
 /// Copyright 2024 Google LLC
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -29,20 +29,31 @@
 #import "Source/common/SNTCommonEnums.h"
 
 struct RuleIdentifiers {
-  NSString *cdhash;
-  NSString *binarySHA256;
-  NSString *signingID;
-  NSString *certificateSHA256;
-  NSString *teamID;
+  NSString* cdhash;
+  NSString* binarySHA256;
+  NSString* signingID;
+  NSString* certificateSHA256;
+  NSString* teamID;
+  /// "<TEAMID>:<CFBundleIdentifier>" or "platform:<CFBundleIdentifier>" for
+  /// Apple platform binaries. nil when the executable is not part of a bundle
+  /// or has no CFBundleIdentifier.
+  NSString* bundleID;
 };
 
 @interface SNTRuleIdentifiers : NSObject <NSSecureCoding>
 
-@property(readonly) NSString *cdhash;
-@property(readonly) NSString *binarySHA256;
-@property(readonly) NSString *signingID;
-@property(readonly) NSString *certificateSHA256;
-@property(readonly) NSString *teamID;
+@property(readonly) NSString* cdhash;
+@property(readonly) NSString* binarySHA256;
+@property(readonly) NSString* signingID;
+@property(readonly) NSString* certificateSHA256;
+@property(readonly) NSString* teamID;
+@property(readonly) NSString* bundleID;
+
+/// Raw CS_CDHASH_LEN (20) bytes decoded from the hex `cdhash`. Returns nil
+/// if `cdhash` is nil or not a well-formed 40-char hex string. Callers use
+/// this when they need the raw bytes for memcmp-style comparisons without
+/// re-parsing hex on the hot path.
+@property(readonly) NSData* cdhashBytes;
 
 /// Please use `initWithRuleIdentifiers:` or `initWithRuleIdentifiers:andSigningStatus:`
 - (instancetype)init NS_UNAVAILABLE;

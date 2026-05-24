@@ -1,17 +1,17 @@
 /// Copyright 2015-2022 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #include <EndpointSecurity/EndpointSecurity.h>
 #import <Foundation/Foundation.h>
@@ -45,8 +45,9 @@ using ActivationCallbackBlock =
 
 ///
 ///  @param ruleTable The rule table to be used for every decision
+///  @param entitlementsFilter The entitlements filter to be used for filtering entitlements
 ///
-- (nullable instancetype)initWithRuleTable:(nonnull SNTRuleTable *)ruleTable
+- (nullable instancetype)initWithRuleTable:(nonnull SNTRuleTable*)ruleTable
                         entitlementsFilter:
                             (std::shared_ptr<santa::EntitlementsFilter>)entitlementsFilter;
 
@@ -58,18 +59,19 @@ using ActivationCallbackBlock =
 ///  only guaranteed for the duration of the call to the block. Do not perform
 ///  any async processing without extending their lifetimes.
 ///
-- (nonnull SNTCachedDecision *)decisionForFileInfo:(nonnull SNTFileInfo *)fileInfo
-                                     targetProcess:(nonnull const es_process_t *)targetProc
-                                       configState:(nonnull SNTConfigState *)configState
-                                activationCallback:
-                                    (nullable ActivationCallbackBlock)activationCallback;
+- (nonnull SNTCachedDecision*)decisionForFileInfo:(nonnull SNTFileInfo*)fileInfo
+                                    targetProcess:(nonnull const es_process_t*)targetProc
+                                      configState:(nonnull SNTConfigState*)configState
+                               activationCallback:
+                                   (nullable ActivationCallbackBlock)activationCallback
+                                   cachedDecision:(nullable SNTCachedDecision*)existingDecision;
 
 ///
 /// Updates a decision for a given file and agent configuration.
 ///
 /// Returns YES if the decision requires no futher processing NO otherwise.
-- (BOOL)decision:(nonnull SNTCachedDecision *)cd
-                     forRule:(nonnull SNTRule *)rule
+- (BOOL)decision:(nonnull SNTCachedDecision*)cd
+                     forRule:(nonnull SNTRule*)rule
          withTransitiveRules:(BOOL)transitive
     andCELActivationCallback:(nullable ActivationCallbackBlock)activationCallback;
 

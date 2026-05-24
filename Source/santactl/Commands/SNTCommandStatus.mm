@@ -1,5 +1,5 @@
 /// Copyright 2015-2022 Google Inc. All rights reserved.
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -23,7 +23,7 @@
 #import "Source/santactl/SNTCommand.h"
 #import "Source/santactl/SNTCommandController.h"
 
-NSString *StartupOptionToString(SNTDeviceManagerStartupPreferences pref) {
+NSString* StartupOptionToString(SNTDeviceManagerStartupPreferences pref) {
   switch (pref) {
     case SNTDeviceManagerStartupPreferencesUnmount: return @"Unmount";
     case SNTDeviceManagerStartupPreferencesForceUnmount: return @"ForceUnmount";
@@ -33,8 +33,8 @@ NSString *StartupOptionToString(SNTDeviceManagerStartupPreferences pref) {
   }
 }
 
-NSString *FormatTimeRemaining(NSTimeInterval seconds) {
-  NSDateComponentsFormatter *formatter = [[NSDateComponentsFormatter alloc] init];
+NSString* FormatTimeRemaining(NSTimeInterval seconds) {
+  NSDateComponentsFormatter* formatter = [[NSDateComponentsFormatter alloc] init];
   formatter.unitsStyle = NSDateComponentsFormatterUnitsStyleFull;
   formatter.allowedUnits =
       NSCalendarUnitDay | NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond;
@@ -46,8 +46,8 @@ NSString *FormatTimeRemaining(NSTimeInterval seconds) {
   return [formatter stringFromTimeInterval:seconds];
 }
 
-NSString *FormatInterval(NSUInteger seconds) {
-  NSDateComponentsFormatter *formatter = [[NSDateComponentsFormatter alloc] init];
+NSString* FormatInterval(NSUInteger seconds) {
+  NSDateComponentsFormatter* formatter = [[NSDateComponentsFormatter alloc] init];
   formatter.unitsStyle = NSDateComponentsFormatterUnitsStyleFull;
   formatter.allowedUnits = NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond;
   formatter.collapsesLargestUnit = NO;
@@ -73,24 +73,24 @@ REGISTER_COMMAND_NAME(@"status")
   return YES;
 }
 
-+ (NSString *)shortHelpText {
++ (NSString*)shortHelpText {
   return @"Show Santa status information.";
 }
 
-+ (NSString *)longHelpText {
++ (NSString*)longHelpText {
   return (@"Provides details about Santa while it's running.\n"
           @"  Use --json to output in JSON format");
 }
 
-- (void)runWithArguments:(NSArray *)arguments {
+- (void)runWithArguments:(NSArray*)arguments {
   id<SNTDaemonControlXPC> rop = [self.daemonConn synchronousRemoteObjectProxy];
 
   // Daemon status
-  __block NSString *clientMode;
+  __block NSString* clientMode;
   __block uint64_t cpuEvents, ramEvents;
   __block double cpuPeak, ramPeak;
 
-  [rop temporaryMonitorModeSecondsRemaining:^(NSNumber *val) {
+  [rop temporaryMonitorModeSecondsRemaining:^(NSNumber* val) {
     if (val) {
       clientMode = [@"Temporary Monitor Mode "
           stringByAppendingFormat:@"(%@)", FormatTimeRemaining([val unsignedLongLongValue])];
@@ -115,9 +115,9 @@ REGISTER_COMMAND_NAME(@"status")
   }];
 
   BOOL fileLogging = ([[SNTConfigurator configurator] fileChangesRegex] != nil);
-  NSString *eventLogType = [[[SNTConfigurator configurator] eventLogTypeRaw] lowercaseString];
+  NSString* eventLogType = [[[SNTConfigurator configurator] eventLogTypeRaw] lowercaseString];
 
-  SNTConfigurator *configurator = [SNTConfigurator configurator];
+  SNTConfigurator* configurator = [SNTConfigurator configurator];
 
   // Cache status
   __block uint64_t rootCacheCount = -1, nonRootCacheCount = -1;
@@ -153,21 +153,21 @@ REGISTER_COMMAND_NAME(@"status")
   }];
 
   // Rules hash
-  __block NSString *executionRulesHash;
-  __block NSString *fileAccessRulesHash;
-  [rop databaseRulesHash:^(NSString *execRulesHash, NSString *faaRulesHash) {
+  __block NSString* executionRulesHash;
+  __block NSString* fileAccessRulesHash;
+  [rop databaseRulesHash:^(NSString* execRulesHash, NSString* faaRulesHash) {
     executionRulesHash = execRulesHash;
     fileAccessRulesHash = faaRulesHash;
   }];
 
   // Sync status
-  __block NSDate *fullSyncLastSuccess;
-  [rop fullSyncLastSuccess:^(NSDate *date) {
+  __block NSDate* fullSyncLastSuccess;
+  [rop fullSyncLastSuccess:^(NSDate* date) {
     fullSyncLastSuccess = date;
   }];
 
-  __block NSDate *ruleSyncLastSuccess;
-  [rop ruleSyncLastSuccess:^(NSDate *date) {
+  __block NSDate* ruleSyncLastSuccess;
+  [rop ruleSyncLastSuccess:^(NSDate* date) {
     ruleSyncLastSuccess = date;
   }];
 
@@ -176,8 +176,8 @@ REGISTER_COMMAND_NAME(@"status")
     syncCleanReqd = (syncType == SNTSyncTypeClean || syncType == SNTSyncTypeCleanAll);
   }];
 
-  __block NSString *pushNotifications = @"Unknown";
-  __block NSString *pushServerAddress = nil;
+  __block NSString* pushNotifications = @"Unknown";
+  __block NSString* pushServerAddress = nil;
   if ([configurator syncBaseURL]) {
     // The request to santad to discover whether push notifications are enabled
     // makes a call to santasyncservice. If it's unavailable the call can hang
@@ -196,7 +196,7 @@ REGISTER_COMMAND_NAME(@"status")
             pushNotifications = @"NPS Push Service";
             // Fetch the push server address for NATS
             dispatch_semaphore_t serverSema = dispatch_semaphore_create(0);
-            [rop pushNotificationServerAddress:^(NSString *serverAddress) {
+            [rop pushNotificationServerAddress:^(NSString* serverAddress) {
               if (serverAddress) {
                 pushServerAddress = [[NSURL URLWithString:serverAddress] host];
               }
@@ -228,12 +228,12 @@ REGISTER_COMMAND_NAME(@"status")
 
   __block BOOL watchItemsEnabled = NO;
   __block uint64_t watchItemsRuleCount = 0;
-  __block NSString *watchItemsPolicyVersion = nil;
-  __block NSString *watchItemsConfigPath = nil;
+  __block NSString* watchItemsPolicyVersion = nil;
+  __block NSString* watchItemsConfigPath = nil;
   __block NSTimeInterval watchItemsLastUpdateEpoch = 0;
   __block santa::WatchItems::DataSource watchItemsDataSource;
-  [rop watchItemsState:^(BOOL enabled, uint64_t ruleCount, NSString *policyVersion,
-                         santa::WatchItems::DataSource dataSource, NSString *configPath,
+  [rop watchItemsState:^(BOOL enabled, uint64_t ruleCount, NSString* policyVersion,
+                         santa::WatchItems::DataSource dataSource, NSString* configPath,
                          NSTimeInterval lastUpdateEpoch) {
     watchItemsEnabled = enabled;
     if (enabled) {
@@ -245,14 +245,24 @@ REGISTER_COMMAND_NAME(@"status")
     }
   }];
 
-  __block BOOL blockUSBMount = NO;
-  [rop blockUSBMount:^(BOOL response) {
-    blockUSBMount = response;
+  __block SNTRemovableMediaAction removableMediaAction = SNTRemovableMediaActionAllow;
+  [rop removableMediaAction:^(SNTRemovableMediaAction response) {
+    removableMediaAction = response;
   }];
 
-  __block NSArray<NSString *> *remountUSBMode;
-  [rop remountUSBMode:^(NSArray<NSString *> *response) {
-    remountUSBMode = response;
+  __block NSArray<NSString*>* removableMediaRemountFlags = nil;
+  [rop removableMediaRemountFlags:^(NSArray<NSString*>* response) {
+    removableMediaRemountFlags = response;
+  }];
+
+  __block SNTRemovableMediaAction encryptedAction = SNTRemovableMediaActionAllow;
+  [rop encryptedRemovableMediaAction:^(SNTRemovableMediaAction response) {
+    encryptedAction = response;
+  }];
+
+  __block NSArray<NSString*>* encryptedRemovableMediaRemountFlags = nil;
+  [rop encryptedRemovableMediaRemountFlags:^(NSArray<NSString*>* response) {
+    encryptedRemovableMediaRemountFlags = response;
   }];
 
   __block BOOL isSyncV2Enabled = NO;
@@ -260,35 +270,67 @@ REGISTER_COMMAND_NAME(@"status")
     isSyncV2Enabled = val;
   }];
 
-  __block NSNumber *networkMountExceptions;
+  __block NSNumber* networkMountExceptions;
+  __block BOOL networkExtensionEnabled = NO;
+  __block BOOL networkExtensionLoaded = NO;
   if (isSyncV2Enabled) {
-    [rop blockNetworkMount:^(NSNumber *numExceptions) {
+    [rop blockNetworkMount:^(NSNumber* numExceptions) {
       networkMountExceptions = numExceptions;
+    }];
+    [rop networkExtensionEnabled:^(BOOL enabled) {
+      networkExtensionEnabled = enabled;
+    }];
+    [rop networkExtensionLoaded:^(BOOL loaded) {
+      networkExtensionLoaded = loaded;
     }];
   }
 
   // Format dates
-  NSDateFormatter *dateFormatter = [[NSDateFormatter alloc] init];
+  NSDateFormatter* dateFormatter = [[NSDateFormatter alloc] init];
   dateFormatter.dateFormat = @"yyyy/MM/dd HH:mm:ss Z";
-  NSString *fullSyncLastSuccessStr = [dateFormatter stringFromDate:fullSyncLastSuccess] ?: @"Never";
-  NSString *ruleSyncLastSuccessStr =
+  NSString* fullSyncLastSuccessStr = [dateFormatter stringFromDate:fullSyncLastSuccess] ?: @"Never";
+  NSString* ruleSyncLastSuccessStr =
       [dateFormatter stringFromDate:ruleSyncLastSuccess] ?: fullSyncLastSuccessStr;
 
-  NSString *watchItemsLastUpdateStr =
+  NSString* watchItemsLastUpdateStr =
       [dateFormatter
           stringFromDate:[NSDate dateWithTimeIntervalSince1970:watchItemsLastUpdateEpoch]]
           ?: @"Never";
 
-  NSString *syncURLStr = configurator.syncBaseURL.absoluteString;
-  NSUInteger fullSyncInterval = configurator.fullSyncInterval;
-  NSUInteger pushNotificationsFullSyncInterval = configurator.pushNotificationsFullSyncInterval;
+  NSString* syncURLStr = configurator.syncBaseURL.absoluteString;
+
+  __block NSUInteger fullSyncInterval = 0;
+  [rop fullSyncInterval:^(NSUInteger interval) {
+    fullSyncInterval = interval;
+  }];
+
+  __block NSUInteger pushNotificationsFullSyncInterval = 0;
+  [rop pushNotificationsFullSyncInterval:^(NSUInteger interval) {
+    pushNotificationsFullSyncInterval = interval;
+  }];
 
   BOOL exportMetrics = configurator.exportMetrics;
-  NSURL *metricsURLStr = configurator.metricURL;
+  NSURL* metricsURLStr = configurator.metricURL;
   NSUInteger metricExportInterval = configurator.metricExportInterval;
 
+  NSArray<NSString*>* allowedCommands = configurator.allowedSantaCommands;
+  NSString* allowedStr = !allowedCommands ? @"All"
+                         : allowedCommands.count > 0
+                             ? [[allowedCommands sortedArrayUsingSelector:@selector(compare:)]
+                                   componentsJoinedByString:@", "]
+                             : @"None (all blocked)";
+
+  NSString* (^ActionToString)(SNTRemovableMediaAction) =
+      ^NSString*(SNTRemovableMediaAction action) {
+        switch (action) {
+          case SNTRemovableMediaActionBlock: return @"Block";
+          case SNTRemovableMediaActionRemount: return @"Remount";
+          default: return @"Allow";
+        }
+      };
+
   if ([arguments containsObject:@"--json"]) {
-    NSMutableDictionary *stats = [@{
+    NSMutableDictionary* stats = [@{
       @"daemon" : @{
         @"mode" : clientMode ?: @"null",
         @"log_type" : eventLogType,
@@ -297,8 +339,10 @@ REGISTER_COMMAND_NAME(@"status")
         @"watchdog_ram_events" : @(ramEvents),
         @"watchdog_cpu_peak" : @(cpuPeak),
         @"watchdog_ram_peak" : @(ramPeak),
-        @"block_usb" : @(blockUSBMount),
-        @"remount_usb_mode" : (blockUSBMount && remountUSBMode.count ? remountUSBMode : @""),
+        @"removable_media_action" : ActionToString(removableMediaAction),
+        @"removable_media_remount_flags" : (removableMediaRemountFlags ?: @[]),
+        @"encrypted_removable_media_action" : ActionToString(encryptedAction),
+        @"encrypted_removable_media_remount_flags" : (encryptedRemovableMediaRemountFlags ?: @[]),
         @"on_start_usb_options" : StartupOptionToString(configurator.onStartUSBOptions),
         @"static_rules" : @(staticRuleCount),
       },
@@ -321,10 +365,22 @@ REGISTER_COMMAND_NAME(@"status")
     } mutableCopy];
 
     if (isSyncV2Enabled) {
-      NSMutableDictionary *daemon = [stats[@"daemon"] mutableCopy];
+      NSMutableDictionary* daemon = [stats[@"daemon"] mutableCopy];
       daemon[@"block_network_mounts"] = @(networkMountExceptions != nil);
       daemon[@"network_mount_host_exceptions"] = @([networkMountExceptions intValue]);
       stats[@"daemon"] = daemon;
+
+      stats[@"network_extension"] = @{
+        @"enabled" : @(networkExtensionEnabled),
+        @"loaded" : @(networkExtensionLoaded),
+      };
+
+      if (allowedCommands) {
+        NSMutableDictionary* daemon = [stats[@"daemon"] mutableCopy];
+        daemon[@"allowed_commands"] =
+            [allowedCommands sortedArrayUsingSelector:@selector(compare:)];
+        stats[@"daemon"] = daemon;
+      }
     }
 
     if (syncURLStr.length) {
@@ -342,7 +398,7 @@ REGISTER_COMMAND_NAME(@"status")
         @"full_sync_interval_seconds" : @(fullSyncInterval),
       } mutableCopy];
 
-      if (configurator.fcmEnabled || configurator.enablePushNotifications) {
+      if (configurator.fcmEnabled || (isSyncV2Enabled && configurator.enablePushNotifications)) {
         stats[@"sync"][@"push_notifications_full_sync_interval_seconds"] =
             @(pushNotificationsFullSyncInterval);
       }
@@ -389,107 +445,123 @@ REGISTER_COMMAND_NAME(@"status")
       };
     }
 
-    NSData *statsData = [NSJSONSerialization dataWithJSONObject:stats
+    NSData* statsData = [NSJSONSerialization dataWithJSONObject:stats
                                                         options:NSJSONWritingPrettyPrinted
                                                           error:nil];
-    NSString *statsStr = [[NSString alloc] initWithData:statsData encoding:NSUTF8StringEncoding];
+    NSString* statsStr = [[NSString alloc] initWithData:statsData encoding:NSUTF8StringEncoding];
     printf("%s\n", [statsStr UTF8String]);
   } else {
     printf(">>> Daemon Info\n");
-    printf("  %-25s | %s\n", "Mode", [clientMode UTF8String]);
-    printf("  %-25s | %s\n", "Log Type", [eventLogType UTF8String]);
-    printf("  %-25s | %s\n", "File Logging", (fileLogging ? "Yes" : "No"));
-    printf("  %-25s | %s\n", "USB Blocking", (blockUSBMount ? "Yes" : "No"));
-    if (blockUSBMount && remountUSBMode.count > 0) {
-      printf("  %-25s | %s\n", "USB Remounting Mode",
-             [[remountUSBMode componentsJoinedByString:@", "] UTF8String]);
+    printf("  %-40s | %s\n", "Mode", [clientMode UTF8String]);
+    printf("  %-40s | %s\n", "Log Type", [eventLogType UTF8String]);
+    printf("  %-40s | %s\n", "File Logging", (fileLogging ? "Yes" : "No"));
+    printf("  %-40s | %s\n", "Removable Media Action",
+           [ActionToString(removableMediaAction) UTF8String]);
+    if (removableMediaAction == SNTRemovableMediaActionRemount &&
+        removableMediaRemountFlags.count > 0) {
+      printf("  %-40s | %s\n", "Removable Media Remount Flags",
+             [[removableMediaRemountFlags componentsJoinedByString:@", "] UTF8String]);
     }
-    printf("  %-25s | %s\n", "On Start USB Options",
+    printf("  %-40s | %s\n", "Encrypted Removable Media Action",
+           [ActionToString(encryptedAction) UTF8String]);
+    if (encryptedAction == SNTRemovableMediaActionRemount &&
+        encryptedRemovableMediaRemountFlags.count > 0) {
+      printf("  %-40s | %s\n", "Encrypted Removable Media Remount Flags",
+             [[encryptedRemovableMediaRemountFlags componentsJoinedByString:@", "] UTF8String]);
+    }
+    printf("  %-40s | %s\n", "On Start Removable Media Options",
            StartupOptionToString(configurator.onStartUSBOptions).UTF8String);
     if (isSyncV2Enabled) {
-      printf("  %-25s | %s", "Network Mount Blocking", (networkMountExceptions ? "Yes" : "No"));
+      printf("  %-40s | %s", "Network Mount Blocking", (networkMountExceptions ? "Yes" : "No"));
       if (networkMountExceptions) {
         printf(" (%d host exception%s)\n", [networkMountExceptions intValue],
                [networkMountExceptions intValue] == 1 ? "" : "s");
       } else {
         printf("\n");
       }
+      printf("  %-40s | %s\n", "Allowed Commands", [allowedStr UTF8String]);
     }
-    printf("  %-25s | %lld\n", "Static Rules", staticRuleCount);
-    printf("  %-25s | %lld  (Peak: %.2f%%)\n", "Watchdog CPU Events", cpuEvents, cpuPeak);
-    printf("  %-25s | %lld  (Peak: %.2fMB)\n", "Watchdog RAM Events", ramEvents, ramPeak);
+    printf("  %-40s | %lld\n", "Static Rules", staticRuleCount);
+    printf("  %-40s | %lld  (Peak: %.2f%%)\n", "Watchdog CPU Events", cpuEvents, cpuPeak);
+    printf("  %-40s | %lld  (Peak: %.2fMB)\n", "Watchdog RAM Events", ramEvents, ramPeak);
 
     printf(">>> Cache Info\n");
-    printf("  %-25s | %lld\n", "Root cache count", rootCacheCount);
-    printf("  %-25s | %lld\n", "Non-root cache count", nonRootCacheCount);
+    printf("  %-40s | %lld\n", "Root cache count", rootCacheCount);
+    printf("  %-40s | %lld\n", "Non-root cache count", nonRootCacheCount);
 
     printf(">>> Transitive Allowlisting\n");
-    printf("  %-25s | %s\n", "Enabled", (enableTransitiveRules ? "Yes" : "No"));
-    printf("  %-25s | %lld\n", "Compiler Rules", ruleCounts.compiler);
-    printf("  %-25s | %lld\n", "Transitive Rules", ruleCounts.transitive);
+    printf("  %-40s | %s\n", "Enabled", (enableTransitiveRules ? "Yes" : "No"));
+    printf("  %-40s | %lld\n", "Compiler Rules", ruleCounts.compiler);
+    printf("  %-40s | %lld\n", "Transitive Rules", ruleCounts.transitive);
+
+    if (isSyncV2Enabled) {
+      printf(">>> Network Extension\n");
+      printf("  %-40s | %s\n", "Enabled", (networkExtensionEnabled ? "Yes" : "No"));
+      printf("  %-40s | %s\n", "Loaded", (networkExtensionLoaded ? "Yes" : "No"));
+    }
 
     printf(">>> Rule Types\n");
-    printf("  %-25s | %lld\n", "Binary Rules", ruleCounts.binary);
-    printf("  %-25s | %lld\n", "Certificate Rules", ruleCounts.certificate);
-    printf("  %-25s | %lld\n", "TeamID Rules", ruleCounts.teamID);
-    printf("  %-25s | %lld\n", "SigningID Rules", ruleCounts.signingID);
-    printf("  %-25s | %lld\n", "CDHash Rules", ruleCounts.cdhash);
+    printf("  %-40s | %lld\n", "Binary Rules", ruleCounts.binary);
+    printf("  %-40s | %lld\n", "Certificate Rules", ruleCounts.certificate);
+    printf("  %-40s | %lld\n", "TeamID Rules", ruleCounts.teamID);
+    printf("  %-40s | %lld\n", "SigningID Rules", ruleCounts.signingID);
+    printf("  %-40s | %lld\n", "CDHash Rules", ruleCounts.cdhash);
 
     printf(">>> Watch Items\n");
-    printf("  %-25s | %s\n", "Enabled", (watchItemsEnabled ? "Yes" : "No"));
+    printf("  %-40s | %s\n", "Enabled", (watchItemsEnabled ? "Yes" : "No"));
     if (watchItemsEnabled) {
-      printf("  %-25s | %s\n", "Data Source",
+      printf("  %-40s | %s\n", "Data Source",
              santa::WatchItems::DataSourceName(watchItemsDataSource).UTF8String);
       if (watchItemsDataSource == santa::WatchItems::DataSource::kDetachedConfig) {
-        printf("  %-25s | %s\n", "Config Path", (watchItemsConfigPath ?: @"null").UTF8String);
+        printf("  %-40s | %s\n", "Config Path", (watchItemsConfigPath ?: @"null").UTF8String);
       }
       if (watchItemsPolicyVersion.length > 0) {
-        printf("  %-25s | %s\n", "Policy Version", watchItemsPolicyVersion.UTF8String);
+        printf("  %-40s | %s\n", "Policy Version", watchItemsPolicyVersion.UTF8String);
       }
-      printf("  %-25s | %llu\n", "Rule Count", watchItemsRuleCount);
-      printf("  %-25s | %s\n", "Last Policy Update", watchItemsLastUpdateStr.UTF8String);
+      printf("  %-40s | %llu\n", "Rule Count", watchItemsRuleCount);
+      printf("  %-40s | %s\n", "Last Policy Update", watchItemsLastUpdateStr.UTF8String);
     }
 
     printf(">>> Sync\n");
-    printf("  %-25s | %s\n", "Enabled", syncURLStr.length ? "Yes" : "No");
+    printf("  %-40s | %s\n", "Enabled", syncURLStr.length ? "Yes" : "No");
     if (syncURLStr.length) {
-      printf("  %-25s | %s\n", "Sync Server", [syncURLStr UTF8String]);
-      printf("  %-25s | %s\n", "Clean Sync Required", (syncCleanReqd ? "Yes" : "No"));
-      printf("  %-25s | %s\n", "Last Successful Full Sync", [fullSyncLastSuccessStr UTF8String]);
-      printf("  %-25s | %s\n", "Last Successful Rule Sync", [ruleSyncLastSuccessStr UTF8String]);
+      printf("  %-40s | %s\n", "Sync Server", [syncURLStr UTF8String]);
+      printf("  %-40s | %s\n", "Clean Sync Required", (syncCleanReqd ? "Yes" : "No"));
+      printf("  %-40s | %s\n", "Last Successful Full Sync", [fullSyncLastSuccessStr UTF8String]);
+      printf("  %-40s | %s\n", "Last Successful Rule Sync", [ruleSyncLastSuccessStr UTF8String]);
 
-      // If push notifications are enabled, show the push notifications full
-      // sync interval since it's the active configuration.
-      NSString *fullSyncIntervalStr = FormatInterval(fullSyncInterval);
-      if (configurator.fcmEnabled || configurator.enablePushNotifications) {
+      // Show the push notifications full sync interval for FCM clients or
+      // sync v2 clients where push has not been explicitly disabled.
+      NSString* fullSyncIntervalStr = FormatInterval(fullSyncInterval);
+      if (configurator.fcmEnabled || (isSyncV2Enabled && configurator.enablePushNotifications)) {
         fullSyncIntervalStr =
             [NSString stringWithFormat:@"%@ (with Push Notifications)",
                                        FormatInterval(pushNotificationsFullSyncInterval)];
       }
-      printf("  %-25s | %s\n", "Full Sync Interval", [fullSyncIntervalStr UTF8String]);
+      printf("  %-40s | %s\n", "Full Sync Interval", [fullSyncIntervalStr UTF8String]);
 
       // Format push notifications output
-      NSString *pushNotificationsOutput = pushNotifications;
+      NSString* pushNotificationsOutput = pushNotifications;
       if (pushServerAddress && [pushNotifications containsString:@"NPS Push Service"]) {
         pushNotificationsOutput =
             [NSString stringWithFormat:@"NPS Push Service (%@)", pushServerAddress];
       }
-      printf("  %-25s | %s\n", "Push Notifications", [pushNotificationsOutput UTF8String]);
+      printf("  %-40s | %s\n", "Push Notifications", [pushNotificationsOutput UTF8String]);
 
-      printf("  %-25s | %s\n", "Bundle Scanning", (enableBundles ? "Yes" : "No"));
-      printf("  %-25s | %lld\n", "Events Pending Upload", eventCount);
-      printf("  %-25s | %s\n", "Execution Rules Hash", [executionRulesHash UTF8String]);
+      printf("  %-40s | %s\n", "Bundle Scanning", (enableBundles ? "Yes" : "No"));
+      printf("  %-40s | %lld\n", "Events Pending Upload", eventCount);
+      printf("  %-40s | %s\n", "Execution Rules Hash", [executionRulesHash UTF8String]);
       if (watchItemsDataSource == santa::WatchItems::DataSource::kDatabase) {
-        printf("  %-25s | %s\n", "File Access Rules Hash",
+        printf("  %-40s | %s\n", "File Access Rules Hash",
                [(fileAccessRulesHash ?: @"null") UTF8String]);
       }
     }
 
     printf(">>> Metrics\n");
-    printf("  %-25s | %s\n", "Enabled", exportMetrics ? "Yes" : "No");
+    printf("  %-40s | %s\n", "Enabled", exportMetrics ? "Yes" : "No");
     if (exportMetrics) {
-      printf("  %-25s | %s\n", "Metrics Server", [[metricsURLStr absoluteString] UTF8String]);
-      printf("  %-25s | %lu\n", "Export Interval (seconds)", metricExportInterval);
+      printf("  %-40s | %s\n", "Metrics Server", [[metricsURLStr absoluteString] UTF8String]);
+      printf("  %-40s | %lu\n", "Export Interval (seconds)", metricExportInterval);
     }
   }
 

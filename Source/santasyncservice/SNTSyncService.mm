@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -18,27 +18,23 @@
 #import "Source/common/MOLXPCConnection.h"
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTDropRootPrivs.h"
-#import "Source/common/SNTExportConfiguration.h"
-#import "Source/common/SNTKVOManager.h"
 #import "Source/common/SNTLogging.h"
 #import "Source/common/SNTStrengthify.h"
 #import "Source/common/SNTXPCControlInterface.h"
 #import "Source/santasyncservice/SNTPolaris.h"
-#import "Source/santasyncservice/SNTStreamingMultipartFormData.h"
 #import "Source/santasyncservice/SNTSyncBroadcaster.h"
 #import "Source/santasyncservice/SNTSyncManager.h"
 
 @interface SNTSyncService ()
-@property(nonatomic, readonly) SNTSyncManager *syncManager;
-@property(nonatomic, readonly) MOLXPCConnection *daemonConn;
-@property(nonatomic, readonly) NSMutableArray *logListeners;
+@property(nonatomic, readonly) SNTSyncManager* syncManager;
+@property(nonatomic, readonly) MOLXPCConnection* daemonConn;
+@property(nonatomic, readonly) NSMutableArray* logListeners;
 
 @property(nonatomic) dispatch_source_t statsSubmissionTimer;
-@property NSDate *lastStatsSubmissionAttempt;
-@property NSString *lastStatsSubmissionVersion;
-@property NSString *currentVersion;
+@property NSDate* lastStatsSubmissionAttempt;
+@property NSString* lastStatsSubmissionVersion;
+@property NSString* currentVersion;
 
-@property NSArray<SNTKVOManager *> *kvoWatchers;
 @end
 
 @implementation SNTSyncService
@@ -47,7 +43,7 @@
   self = [super init];
   if (self) {
     _logListeners = [NSMutableArray array];
-    MOLXPCConnection *daemonConn = [SNTXPCControlInterface configuredConnection];
+    MOLXPCConnection* daemonConn = [SNTXPCControlInterface configuredConnection];
     daemonConn.invalidationHandler = ^(void) {
       // Spindown this process if we can't establish a connection
       // or if the daemon is killed or crashes.
@@ -64,7 +60,7 @@
 
     // Initialize SNTConfigurator ONLY after privileges have been dropped.
     [SNTConfigurator configurator];
-    NSDictionary *infoDict = [[NSBundle mainBundle] infoDictionary];
+    NSDictionary* infoDict = [[NSBundle mainBundle] infoDictionary];
     _currentVersion = infoDict[@"CFBundleVersion"];
     LOGI(@"Started, version %@", _currentVersion);
 
@@ -85,31 +81,15 @@
     // Start the stat submission thread, which spins up daily to submit stats to Polaris
     // IF AND ONLY IF the user has enabled stat collection.
     [self statSubmissionThread];
-
-    self.kvoWatchers = @[
-      [[SNTKVOManager alloc] initWithObject:[SNTConfigurator configurator]
-                                   selector:@selector(enablePushNotifications)
-                                       type:[NSNumber class]
-                                   callback:^(NSNumber *oldValue, NSNumber *newValue) {
-                                     BOOL oldBool = [oldValue boolValue];
-                                     BOOL newBool = [newValue boolValue];
-
-                                     if (oldBool != newBool) {
-                                       LOGI(@"EnablePushNotifications changed: %d -> %d", oldBool,
-                                            newBool);
-                                       [self spindown];
-                                     }
-                                   }],
-    ];
   }
   return self;
 }
 
-- (void)postEventsToSyncServer:(NSArray<SNTStoredEvent *> *)events reply:(void (^)(BOOL))reply {
+- (void)postEventsToSyncServer:(NSArray<SNTStoredEvent*>*)events reply:(void (^)(BOOL))reply {
   [self.syncManager postEventsToSyncServer:events reply:reply];
 }
 
-- (void)postBundleEventToSyncServer:(SNTStoredExecutionEvent *)event
+- (void)postBundleEventToSyncServer:(SNTStoredExecutionEvent*)event
                               reply:(void (^)(SNTBundleEventAction))reply {
   [self.syncManager postBundleEventToSyncServer:event reply:reply];
 }
@@ -118,57 +98,39 @@
   [self.syncManager pushNotificationStatus:reply];
 }
 
-- (void)pushNotificationServerAddress:(void (^)(NSString *))reply {
+- (void)pushNotificationServerAddress:(void (^)(NSString*))reply {
   [self.syncManager pushNotificationServerAddress:reply];
 }
 
-- (void)exportTelemetryFiles:(NSArray<NSFileHandle *> *)fds
-                    fileName:(NSString *)fileName
-                   totalSize:(NSUInteger)totalSize
-                 contentType:(NSString *)contentType
-                      config:(SNTExportConfiguration *)config
-                       reply:(void (^)(BOOL))reply {
-  SNTStreamingMultipartFormData *stream =
-      [[SNTStreamingMultipartFormData alloc] initWithFormParts:config.formValues
-                                                         files:fds
-                                                filesTotalSize:totalSize
-                                              filesContentType:contentType
-                                                      fileName:fileName];
-
-  NSURLSessionConfiguration *sessionConfig =
-      [NSURLSessionConfiguration ephemeralSessionConfiguration];
-  NSURLSession *session = [NSURLSession sessionWithConfiguration:sessionConfig];
-  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:config.url];
-  request.HTTPBodyStream = stream.stream;
-  [request setValue:stream.contentType forHTTPHeaderField:@"Content-Type"];
-  [request setValue:[NSString stringWithFormat:@"%lu", stream.contentLength]
-      forHTTPHeaderField:@"Content-Length"];
-  [request setHTTPMethod:@"POST"];
-
-  NSURLSessionDataTask *task =
-      [session dataTaskWithRequest:request
-                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-                   // Capture stream to keep it alive until the upload has completed.
-                   __unused SNTStreamingMultipartFormData *capturedStream = stream;
-
-                   BOOL success = NO;
-                   NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
-                   if (httpResponse.statusCode == 200 || httpResponse.statusCode == 204) {
-                     success = YES;
-                     LOGD(@"Successfully exported telemetry file: %@", fileName);
-                   } else {
-                     LOGE(@"Failed to export file: %@, status: %ld: error: %@", fileName,
-                          httpResponse.statusCode, error.localizedDescription);
-                   }
-                   reply(success);
-                 }];
-  [task resume];
+- (void)pushNotificationReconnect {
+  [self.syncManager pushNotificationReconnect];
 }
 
-- (void)syncWithLogListener:(NSXPCListenerEndpoint *)logListener
+- (void)publishMetrics:(NSDictionary*)metrics reply:(void (^)(BOOL))reply {
+  [self.syncManager publishMetrics:metrics reply:reply];
+}
+
+- (void)checkSyncServerStatus:(NSXPCListenerEndpoint*)logListener
+                        reply:(void (^)(NSInteger statusCode, NSString* description))reply {
+  MOLXPCConnection* ll;
+  if (logListener) {
+    ll = [[MOLXPCConnection alloc] initClientWithListener:logListener];
+    ll.remoteInterface =
+        [NSXPCInterface interfaceWithProtocol:@protocol(SNTSyncServiceLogReceiverXPC)];
+    [ll resume];
+    [[SNTSyncBroadcaster broadcaster] addLogListener:ll];
+  }
+  [self.syncManager checkSyncServerStatus:^(NSInteger statusCode, NSString* description) {
+    [[SNTSyncBroadcaster broadcaster] barrier];
+    if (ll) [[SNTSyncBroadcaster broadcaster] removeLogListener:ll];
+    reply(statusCode, description);
+  }];
+}
+
+- (void)syncWithLogListener:(NSXPCListenerEndpoint*)logListener
                    syncType:(SNTSyncType)syncType
                       reply:(void (^)(SNTSyncStatusType))reply {
-  MOLXPCConnection *ll;
+  MOLXPCConnection* ll;
   if (logListener) {
     ll = [[MOLXPCConnection alloc] initClientWithListener:logListener];
     ll.remoteInterface =
@@ -194,7 +156,7 @@
 
 - (void)statSubmissionThread {
   [[self.daemonConn synchronousRemoteObjectProxy]
-      retrieveStatsState:^(NSDate *timestamp, NSString *version) {
+      retrieveStatsState:^(NSDate* timestamp, NSString* version) {
         if (!timestamp || [timestamp timeIntervalSinceNow] > 0) {
           // There was no stored date or the stored date was in the future.
           // Change the timestamp to UNIX epoch time as a starting point.

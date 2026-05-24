@@ -1,16 +1,17 @@
 /// Copyright 2021 Google Inc. All rights reserved.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import "Source/santametricservice/Writers/SNTMetricFileWriter.h"
 #import "Source/common/SNTLogging.h"
@@ -20,7 +21,7 @@
 /*
  * Open a file for appending.
  */
-- (NSFileHandle *)fileHandleForNewFileAtPath:(NSString *)path createMode:(mode_t)mode {
+- (NSFileHandle*)fileHandleForNewFileAtPath:(NSString*)path createMode:(mode_t)mode {
   int fd;
   if (!path) {
     return nil;
@@ -36,7 +37,7 @@
 /**
  * Write serialzied metrics to the file one JSON object per line.
  **/
-- (BOOL)write:(NSArray<NSData *> *)metrics toURL:(NSURL *)url error:(NSError **)error {
+- (BOOL)write:(NSArray<NSData*>*)metrics toURL:(NSURL*)url error:(NSError**)error {
   // open the file and write it.
   @autoreleasepool {
     if (![url isFileURL]) {
@@ -44,7 +45,7 @@
       return NO;
     }
 
-    NSFileHandle *file = [self fileHandleForNewFileAtPath:url.path createMode:0600];
+    NSFileHandle* file = [self fileHandleForNewFileAtPath:url.path createMode:0600];
     const char newline[1] = {'\n'};
 
     if (file == nil) {
@@ -52,7 +53,7 @@
       return NO;
     }
 
-    NSMutableData *entryData;
+    NSMutableData* entryData;
 
     for (id formattedMetricData in metrics) {
       entryData = [NSMutableData dataWithData:formattedMetricData];

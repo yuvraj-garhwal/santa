@@ -20,29 +20,40 @@
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTExportConfiguration.h"
 #import "Source/common/SNTModeTransition.h"
+#import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 
 @interface SNTConfigBundle (Testing)
-@property NSNumber *clientMode;
-@property NSNumber *syncType;
-@property NSString *allowlistRegex;
-@property NSString *blocklistRegex;
-@property NSNumber *blockUSBMount;
-@property NSArray *remountUSBMode;
-@property NSNumber *blockNetworkMount;
-@property NSString *bannedNetworkMountBlockMessage;
-@property NSArray<NSString *> *allowedNetworkMountHosts;
-@property NSNumber *enableBundles;
-@property NSNumber *enableTransitiveRules;
-@property NSNumber *enableAllEventUpload;
-@property NSNumber *disableUnknownEventUpload;
-@property NSString *overrideFileAccessAction;
-@property SNTExportConfiguration *exportConfiguration;
-@property NSDate *fullSyncLastSuccess;
-@property NSDate *ruleSyncLastSuccess;
-@property SNTModeTransition *modeTransition;
-@property NSString *eventDetailURL;
-@property NSString *eventDetailText;
-@property NSNumber *enableNotificationSilences;
+@property NSNumber* clientMode;
+@property NSNumber* syncType;
+@property NSString* allowlistRegex;
+@property NSString* blocklistRegex;
+@property NSString* removableMediaAction;
+@property NSArray<NSString*>* removableMediaRemountFlags;
+@property NSString* encryptedRemovableMediaAction;
+@property NSArray<NSString*>* encryptedRemovableMediaRemountFlags;
+@property NSNumber* blockNetworkMount;
+@property NSString* bannedNetworkMountBlockMessage;
+@property NSArray<NSString*>* allowedNetworkMountHosts;
+@property NSNumber* enableBundles;
+@property NSNumber* enableTransitiveRules;
+@property NSNumber* enableAllEventUpload;
+@property NSNumber* disableUnknownEventUpload;
+@property NSString* overrideFileAccessAction;
+@property SNTExportConfiguration* exportConfiguration;
+@property NSDate* fullSyncLastSuccess;
+@property NSDate* ruleSyncLastSuccess;
+@property SNTModeTransition* modeTransition;
+@property NSString* eventDetailURL;
+@property NSString* eventDetailText;
+@property NSString* fileAccessEventDetailURL;
+@property NSString* fileAccessEventDetailText;
+@property NSNumber* enableNotificationSilences;
+@property SNTSyncNetworkExtensionSettings* networkExtensionSettings;
+@property NSArray<NSString*>* pushTokenChain;
+@property NSArray<SNTCELFallbackRule*>* celFallbackRules;
+@property NSNumber* fullSyncInterval;
+@property NSNumber* pushNotificationsFullSyncInterval;
+@property NSNumber* clearSyncStateBeforeApply;
 @end
 
 @interface SNTConfigBundleTest : XCTestCase
@@ -51,17 +62,19 @@
 @implementation SNTConfigBundleTest
 
 - (void)testGettersWithValues {
-  __block XCTestExpectation *exp = [self expectationWithDescription:@"Result Blocks"];
-  exp.expectedFulfillmentCount = 21;
-  NSDate *nowDate = [NSDate now];
+  __block XCTestExpectation* exp = [self expectationWithDescription:@"Result Blocks"];
+  exp.expectedFulfillmentCount = 29;
+  NSDate* nowDate = [NSDate now];
 
-  SNTConfigBundle *bundle = [[SNTConfigBundle alloc] init];
+  SNTConfigBundle* bundle = [[SNTConfigBundle alloc] init];
   bundle.clientMode = @(SNTClientModeLockdown);
   bundle.syncType = @(SNTSyncTypeNormal);
   bundle.allowlistRegex = @"allow";
   bundle.blocklistRegex = @"block";
-  bundle.blockUSBMount = @(YES);
-  bundle.remountUSBMode = @[ @"foo" ];
+  bundle.removableMediaAction = @"Block";
+  bundle.removableMediaRemountFlags = @[ @"foo" ];
+  bundle.encryptedRemovableMediaAction = @"Remount";
+  bundle.encryptedRemovableMediaRemountFlags = @[ @"rdonly" ];
   bundle.blockNetworkMount = @(YES);
   bundle.bannedNetworkMountBlockMessage = @"Network mount blocked";
   bundle.allowedNetworkMountHosts = @[ @"example.com", @"localhost" ];
@@ -78,7 +91,13 @@
   bundle.modeTransition = [[SNTModeTransition alloc] initOnDemandMinutes:4 defaultDuration:2];
   bundle.eventDetailURL = @"https://example.com/details";
   bundle.eventDetailText = @"View Details";
+  bundle.fileAccessEventDetailURL = @"https://example.com/faa-details";
+  bundle.fileAccessEventDetailText = @"View FAA Details";
   bundle.enableNotificationSilences = @(YES);
+  bundle.networkExtensionSettings = [[SNTSyncNetworkExtensionSettings alloc] initWithEnable:YES];
+  bundle.pushTokenChain = @[ @"issuerJWT", @"userJWT" ];
+  bundle.fullSyncInterval = @(600);
+  bundle.pushNotificationsFullSyncInterval = @(21600);
 
   [bundle clientMode:^(SNTClientMode val) {
     XCTAssertEqual(val, SNTClientModeLockdown);
@@ -90,23 +109,33 @@
     [exp fulfill];
   }];
 
-  [bundle allowlistRegex:^(NSString *val) {
+  [bundle allowlistRegex:^(NSString* val) {
     XCTAssertEqualObjects(val, @"allow");
     [exp fulfill];
   }];
 
-  [bundle blocklistRegex:^(NSString *val) {
+  [bundle blocklistRegex:^(NSString* val) {
     XCTAssertEqualObjects(val, @"block");
     [exp fulfill];
   }];
 
-  [bundle blockUSBMount:^(BOOL val) {
-    XCTAssertNotEqual(val, NO);
+  [bundle removableMediaAction:^(NSString* val) {
+    XCTAssertEqualObjects(val, @"Block");
     [exp fulfill];
   }];
 
-  [bundle remountUSBMode:^(NSArray *val) {
+  [bundle removableMediaRemountFlags:^(NSArray<NSString*>* val) {
     XCTAssertEqualObjects(val, @[ @"foo" ]);
+    [exp fulfill];
+  }];
+
+  [bundle encryptedRemovableMediaAction:^(NSString* val) {
+    XCTAssertEqualObjects(val, @"Remount");
+    [exp fulfill];
+  }];
+
+  [bundle encryptedRemovableMediaRemountFlags:^(NSArray<NSString*>* val) {
+    XCTAssertEqualObjects(val, @[ @"rdonly" ]);
     [exp fulfill];
   }];
 
@@ -115,12 +144,12 @@
     [exp fulfill];
   }];
 
-  [bundle bannedNetworkMountBlockMessage:^(NSString *val) {
+  [bundle bannedNetworkMountBlockMessage:^(NSString* val) {
     XCTAssertEqualObjects(val, @"Network mount blocked");
     [exp fulfill];
   }];
 
-  [bundle allowedNetworkMountHosts:^(NSArray<NSString *> *val) {
+  [bundle allowedNetworkMountHosts:^(NSArray<NSString*>* val) {
     XCTAssertEqualObjects(val, (@[ @"example.com", @"localhost" ]));
     [exp fulfill];
   }];
@@ -145,42 +174,52 @@
     [exp fulfill];
   }];
 
-  [bundle overrideFileAccessAction:^(NSString *val) {
+  [bundle overrideFileAccessAction:^(NSString* val) {
     XCTAssertEqualObjects(val, @"disable");
     [exp fulfill];
   }];
 
-  [bundle exportConfiguration:^(SNTExportConfiguration *val) {
+  [bundle exportConfiguration:^(SNTExportConfiguration* val) {
     XCTAssertEqualObjects(val.url, [NSURL URLWithString:@"https://example.com/upload"]);
     XCTAssertEqualObjects(val.formValues[@"key1"], @"value1");
     XCTAssertEqualObjects(val.formValues[@"key2"], @"value2");
     [exp fulfill];
   }];
 
-  [bundle fullSyncLastSuccess:^(NSDate *val) {
+  [bundle fullSyncLastSuccess:^(NSDate* val) {
     XCTAssertEqualObjects(val, nowDate);
     [exp fulfill];
   }];
 
-  [bundle ruleSyncLastSuccess:^(NSDate *val) {
+  [bundle ruleSyncLastSuccess:^(NSDate* val) {
     XCTAssertEqualObjects(val, nowDate);
     [exp fulfill];
   }];
 
-  [bundle modeTransition:^(SNTModeTransition *val) {
+  [bundle modeTransition:^(SNTModeTransition* val) {
     XCTAssertEqual(val.type, SNTModeTransitionTypeOnDemand);
     XCTAssertEqualObjects(val.maxMinutes, @(4));
     XCTAssertEqualObjects(val.defaultDurationMinutes, @(2));
     [exp fulfill];
   }];
 
-  [bundle eventDetailURL:^(NSString *val) {
+  [bundle eventDetailURL:^(NSString* val) {
     XCTAssertEqualObjects(val, @"https://example.com/details");
     [exp fulfill];
   }];
 
-  [bundle eventDetailText:^(NSString *val) {
+  [bundle eventDetailText:^(NSString* val) {
     XCTAssertEqualObjects(val, @"View Details");
+    [exp fulfill];
+  }];
+
+  [bundle fileAccessEventDetailURL:^(NSString* val) {
+    XCTAssertEqualObjects(val, @"https://example.com/faa-details");
+    [exp fulfill];
+  }];
+
+  [bundle fileAccessEventDetailText:^(NSString* val) {
+    XCTAssertEqualObjects(val, @"View FAA Details");
     [exp fulfill];
   }];
 
@@ -189,12 +228,33 @@
     [exp fulfill];
   }];
 
+  [bundle networkExtensionSettings:^(SNTSyncNetworkExtensionSettings* val) {
+    XCTAssertNotNil(val);
+    XCTAssertTrue(val.enable);
+    [exp fulfill];
+  }];
+
+  [bundle pushTokenChain:^(NSArray<NSString*>* val) {
+    XCTAssertEqualObjects(val, (@[ @"issuerJWT", @"userJWT" ]));
+    [exp fulfill];
+  }];
+
+  [bundle fullSyncInterval:^(NSUInteger val) {
+    XCTAssertEqual(val, 600);
+    [exp fulfill];
+  }];
+
+  [bundle pushNotificationsFullSyncInterval:^(NSUInteger val) {
+    XCTAssertEqual(val, 21600);
+    [exp fulfill];
+  }];
+
   // Low timeout because code above is synchronous
   [self waitForExpectationsWithTimeout:0.1 handler:NULL];
 }
 
 - (void)testGettersWithoutValues {
-  SNTConfigBundle *bundle = [[SNTConfigBundle alloc] init];
+  SNTConfigBundle* bundle = [[SNTConfigBundle alloc] init];
 
   [bundle clientMode:^(SNTClientMode val) {
     XCTFail(@"This shouldn't be called");
@@ -204,19 +264,27 @@
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle allowlistRegex:^(NSString *val) {
+  [bundle allowlistRegex:^(NSString* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle blocklistRegex:^(NSString *val) {
+  [bundle blocklistRegex:^(NSString* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle blockUSBMount:^(BOOL val) {
+  [bundle removableMediaAction:^(NSString* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle remountUSBMode:^(NSArray *val) {
+  [bundle removableMediaRemountFlags:^(NSArray<NSString*>* val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+
+  [bundle encryptedRemovableMediaAction:^(NSString* val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+
+  [bundle encryptedRemovableMediaRemountFlags:^(NSArray<NSString*>* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
@@ -224,11 +292,11 @@
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle bannedNetworkMountBlockMessage:^(NSString *val) {
+  [bundle bannedNetworkMountBlockMessage:^(NSString* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle allowedNetworkMountHosts:^(NSArray<NSString *> *val) {
+  [bundle allowedNetworkMountHosts:^(NSArray<NSString*>* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
@@ -248,37 +316,103 @@
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle overrideFileAccessAction:^(NSString *val) {
+  [bundle overrideFileAccessAction:^(NSString* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle exportConfiguration:^(SNTExportConfiguration *val) {
+  [bundle exportConfiguration:^(SNTExportConfiguration* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle fullSyncLastSuccess:^(NSDate *val) {
+  [bundle fullSyncLastSuccess:^(NSDate* val) {
     XCTAssertEqualObjects(val, [NSDate now]);
   }];
 
-  [bundle ruleSyncLastSuccess:^(NSDate *val) {
+  [bundle ruleSyncLastSuccess:^(NSDate* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle modeTransition:^(SNTModeTransition *val) {
+  [bundle modeTransition:^(SNTModeTransition* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle eventDetailURL:^(NSString *val) {
+  [bundle eventDetailURL:^(NSString* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
-  [bundle eventDetailText:^(NSString *val) {
+  [bundle eventDetailText:^(NSString* val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+
+  [bundle fileAccessEventDetailURL:^(NSString* val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+
+  [bundle fileAccessEventDetailText:^(NSString* val) {
     XCTFail(@"This shouldn't be called");
   }];
 
   [bundle enableNotificationSilences:^(BOOL val) {
     XCTFail(@"This shouldn't be called");
   }];
+
+  [bundle networkExtensionSettings:^(SNTSyncNetworkExtensionSettings* val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+
+  [bundle pushTokenChain:^(NSArray<NSString*>* val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+
+  [bundle fullSyncInterval:^(NSUInteger val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+
+  [bundle pushNotificationsFullSyncInterval:^(NSUInteger val) {
+    XCTFail(@"This shouldn't be called");
+  }];
+}
+
+- (void)testClearSyncStateBeforeApplyRoundTrips {
+  // When set to YES, the round-trip preserves the value and the accessor block fires with YES.
+  SNTConfigBundle* set = [[SNTConfigBundle alloc] init];
+  set.clearSyncStateBeforeApply = @(YES);
+
+  NSError* error = nil;
+  NSData* setData = [NSKeyedArchiver archivedDataWithRootObject:set
+                                          requiringSecureCoding:YES
+                                                          error:&error];
+  XCTAssertNil(error);
+  SNTConfigBundle* setDecoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[SNTConfigBundle class]
+                                                                  fromData:setData
+                                                                     error:&error];
+  XCTAssertNil(error);
+
+  __block BOOL setFired = NO;
+  __block BOOL setValue = NO;
+  [setDecoded clearSyncStateBeforeApply:^(BOOL v) {
+    setFired = YES;
+    setValue = v;
+  }];
+  XCTAssertTrue(setFired);
+  XCTAssertEqual(setValue, YES);
+
+  // When left unset, the round-trip preserves the unset state and the accessor block does not fire.
+  SNTConfigBundle* unset = [[SNTConfigBundle alloc] init];
+  NSData* unsetData = [NSKeyedArchiver archivedDataWithRootObject:unset
+                                            requiringSecureCoding:YES
+                                                            error:&error];
+  XCTAssertNil(error);
+  SNTConfigBundle* unsetDecoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[SNTConfigBundle class]
+                                                                    fromData:unsetData
+                                                                       error:&error];
+  XCTAssertNil(error);
+
+  __block BOOL unsetFired = NO;
+  [unsetDecoded clearSyncStateBeforeApply:^(BOOL v) {
+    unsetFired = YES;
+  }];
+  XCTAssertFalse(unsetFired);
 }
 
 @end

@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -35,11 +35,11 @@
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTStoredExecutionEvent.h"
 #include "Source/common/TestUtils.h"
-#include "Source/common/santa_proto_include_wrapper.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EnrichedTypes.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Enricher.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
+#include "Source/common/es/EnrichedTypes.h"
+#include "Source/common/es/Enricher.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
+#include "Source/common/santa.pb.h"
 #include "Source/santad/Logs/EndpointSecurity/Serializers/Protobuf.h"
 #include "Source/santad/Logs/EndpointSecurity/Serializers/Serializer.h"
 #import "Source/santad/SNTDecisionCache.h"
@@ -62,11 +62,11 @@ using santa::Serializer;
 namespace pbv1 = ::santa::pb::v1;
 
 namespace santa {
-extern void EncodeCodeSignature(::pbv1::CodeSignature *pb_code_sig, const es_cdhash_t cdhash,
+extern void EncodeCodeSignature(::pbv1::CodeSignature* pb_code_sig, const es_cdhash_t cdhash,
                                 es_string_token_t sid, es_string_token_t tid,
-                                NSDate *secure_signing_time = nil, NSDate *signing_time = nil);
-extern void EncodeExitStatus(::pbv1::Exit *pbExit, int exitStatus);
-extern void EncodeEntitlements(::pbv1::Execution *pb_exec, SNTCachedDecision *cd);
+                                NSDate* secure_signing_time = nil, NSDate* signing_time = nil);
+extern void EncodeExitStatus(::pbv1::Exit* pbExit, int exitStatus);
+extern void EncodeEntitlements(::pbv1::Execution* pb_exec, SNTCachedDecision* cd);
 extern ::pbv1::Execution::Decision GetDecisionEnum(SNTEventState event_state);
 extern ::pbv1::Execution::Reason GetReasonEnum(SNTEventState event_state);
 extern ::pbv1::Execution::Mode GetModeEnum(SNTClientMode mode);
@@ -96,7 +96,7 @@ using santa::EncodeExitStatus;
 @interface ProtobufTest : XCTestCase
 @property id mockConfigurator;
 @property id mockDecisionCache;
-@property SNTCachedDecision *testCachedDecision;
+@property SNTCachedDecision* testCachedDecision;
 @end
 
 JsonPrintOptions DefaultJsonPrintOptions() {
@@ -108,8 +108,8 @@ JsonPrintOptions DefaultJsonPrintOptions() {
   return options;
 }
 
-NSString *ConstructFilename(es_event_type_t eventType, NSString *variant = nil) {
-  NSString *name;
+NSString* ConstructFilename(es_event_type_t eventType, NSString* variant = nil) {
+  NSString* name;
   switch (eventType) {
     case ES_EVENT_TYPE_NOTIFY_CLOSE: name = @"close"; break;
     case ES_EVENT_TYPE_NOTIFY_EXCHANGEDATA: name = @"exchangedata"; break;
@@ -136,6 +136,7 @@ NSString *ConstructFilename(es_event_type_t eventType, NSString *variant = nil) 
     case ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_REMOVE: name = @"launch_item_remove"; break;
     case ES_EVENT_TYPE_NOTIFY_XP_MALWARE_DETECTED: name = @"xp_detected"; break;
     case ES_EVENT_TYPE_NOTIFY_XP_MALWARE_REMEDIATED: name = @"xp_remediated"; break;
+    case ES_EVENT_TYPE_NOTIFY_PROC_SUSPEND_RESUME: name = @"proc_suspend_resume"; break;
 #if HAVE_MACOS_15
     case ES_EVENT_TYPE_NOTIFY_GATEKEEPER_USER_OVERRIDE: name = @"gatekeeper"; break;
 #endif  // HAVE_MACOS_15
@@ -154,20 +155,20 @@ NSString *ConstructFilename(es_event_type_t eventType, NSString *variant = nil) 
   }
 }
 
-NSString *LoadTestJson(NSString *jsonFileName, uint32_t version) {
+NSString* LoadTestJson(NSString* jsonFileName, uint32_t version) {
   if (!jsonFileName) {
     return nil;
   }
 
-  NSString *path = [NSString pathWithComponents:@[
+  NSString* path = [NSString pathWithComponents:@[
     [[NSBundle bundleForClass:[ProtobufTest class]] resourcePath],
     @"protobuf",
     [NSString stringWithFormat:@"v%u", version],
     jsonFileName,
   ]];
 
-  NSError *err = nil;
-  NSString *jsonData = [NSString stringWithContentsOfFile:path
+  NSError* err = nil;
+  NSString* jsonData = [NSString stringWithContentsOfFile:path
                                                  encoding:NSUTF8StringEncoding
                                                     error:&err];
 
@@ -178,17 +179,17 @@ NSString *LoadTestJson(NSString *jsonFileName, uint32_t version) {
   return jsonData;
 }
 
-bool CompareTime(const Timestamp &timestamp, struct timespec ts) {
+bool CompareTime(const Timestamp& timestamp, struct timespec ts) {
   return timestamp.seconds() == ts.tv_sec && timestamp.nanos() == ts.tv_nsec;
 }
 
-NSDate *NSDateFromProtobuf(const Timestamp &timestamp) {
+NSDate* NSDateFromProtobuf(const Timestamp& timestamp) {
   NSTimeInterval timeInterval = static_cast<NSTimeInterval>(timestamp.seconds());
   timeInterval += static_cast<NSTimeInterval>(timestamp.nanos()) / NSEC_PER_SEC;
   return [NSDate dateWithTimeIntervalSince1970:timeInterval];
 }
 
-const google::protobuf::Message &SantaMessageEvent(const ::pbv1::SantaMessage &santaMsg) {
+const google::protobuf::Message& SantaMessageEvent(const ::pbv1::SantaMessage& santaMsg) {
   switch (santaMsg.event_case()) {
     case ::pbv1::SantaMessage::kExecution: return santaMsg.execution();
     case ::pbv1::SantaMessage::kFork: return santaMsg.fork();
@@ -214,6 +215,7 @@ const google::protobuf::Message &SantaMessageEvent(const ::pbv1::SantaMessage &s
     case ::pbv1::SantaMessage::kLaunchItem: return santaMsg.launch_item();
     case ::pbv1::SantaMessage::kTccModification: return santaMsg.tcc_modification();
     case ::pbv1::SantaMessage::kXprotect: return santaMsg.xprotect();
+    case ::pbv1::SantaMessage::kProcSuspendResume: return santaMsg.proc_suspend_resume();
     case ::pbv1::SantaMessage::EVENT_NOT_SET:
       XCTFail(@"Protobuf message SantaMessage did not set an 'event' field");
       OS_FALLTHROUGH;
@@ -224,22 +226,22 @@ const google::protobuf::Message &SantaMessageEvent(const ::pbv1::SantaMessage &s
   }
 }
 
-std::string ConvertMessageToJsonString(const ::pbv1::SantaMessage &santaMsg) {
+std::string ConvertMessageToJsonString(const ::pbv1::SantaMessage& santaMsg) {
   JsonPrintOptions options = DefaultJsonPrintOptions();
-  const google::protobuf::Message &message = SantaMessageEvent(santaMsg);
+  const google::protobuf::Message& message = SantaMessageEvent(santaMsg);
 
   std::string json;
   XCTAssertTrue(MessageToJsonString(message, &json, options).ok());
   return json;
 }
 
-NSDictionary *FindDelta(NSDictionary *want, NSDictionary *got) {
-  NSMutableDictionary *delta = [NSMutableDictionary dictionary];
+NSDictionary* FindDelta(NSDictionary* want, NSDictionary* got) {
+  NSMutableDictionary* delta = [NSMutableDictionary dictionary];
   delta[@"want"] = [NSMutableDictionary dictionary];
   delta[@"got"] = [NSMutableDictionary dictionary];
 
   // Find objects in `want` that don't exist or are different in `got`.
-  [want enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+  [want enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL* stop) {
     id otherObj = got[key];
 
     if (!otherObj) {
@@ -252,7 +254,7 @@ NSDictionary *FindDelta(NSDictionary *want, NSDictionary *got) {
   }];
 
   // Find objects in `got` that don't exist in `want`
-  [got enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+  [got enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL* stop) {
     id aObj = want[key];
 
     if (!aObj) {
@@ -266,8 +268,8 @@ NSDictionary *FindDelta(NSDictionary *want, NSDictionary *got) {
 
 void SerializeAndCheck(es_event_type_t eventType,
                        bool (^shouldHandleMessageSetup)(std::shared_ptr<MockEndpointSecurityAPI>,
-                                                        es_message_t *),
-                       SNTDecisionCache *decisionCache, bool json, NSString *variant) {
+                                                        es_message_t*),
+                       SNTDecisionCache* decisionCache, bool json, NSString* variant) {
   std::shared_ptr<MockEndpointSecurityAPI> mockESApi = std::make_shared<MockEndpointSecurityAPI>();
 
   for (uint32_t cur_version = MinSupportedESMessageVersion(eventType);
@@ -296,8 +298,8 @@ void SerializeAndCheck(es_event_type_t eventType,
     // Copy some values we need to check later before the object is moved out of this funciton
     struct timespec enrichmentTime;
     struct timespec msgTime;
-    NSString *wantData = std::visit(
-        [&msgTime, &enrichmentTime, variant](const EnrichedEventType &enrichedEvent) {
+    NSString* wantData = std::visit(
+        [&msgTime, &enrichmentTime, variant](const EnrichedEventType& enrichedEvent) {
           msgTime = enrichedEvent->time;
           enrichmentTime = enrichedEvent.enrichment_time();
 
@@ -328,14 +330,14 @@ void SerializeAndCheck(es_event_type_t eventType,
     XCTAssertTrue(CompareTime(santaMsg.event_time(), msgTime));
 
     // Convert JSON strings to objects and compare each key-value set.
-    NSError *jsonError;
-    NSData *objectData = [wantData dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary *wantJSONDict =
+    NSError* jsonError;
+    NSData* objectData = [wantData dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary* wantJSONDict =
         [NSJSONSerialization JSONObjectWithData:objectData
                                         options:NSJSONReadingMutableContainers
                                           error:&jsonError];
     XCTAssertNil(jsonError, @"failed to parse want data as JSON");
-    NSDictionary *gotJSONDict = [NSJSONSerialization
+    NSDictionary* gotJSONDict = [NSJSONSerialization
         JSONObjectWithData:[NSData dataWithBytes:gotData.data() length:gotData.length()]
                    options:NSJSONReadingMutableContainers
                      error:&jsonError];
@@ -354,11 +356,11 @@ void SerializeAndCheck(es_event_type_t eventType,
 // Legacy variant. Now wraps `messageSetup` in a small block to always return `true`
 void SerializeAndCheck(es_event_type_t eventType,
                        void (^messageSetup)(std::shared_ptr<MockEndpointSecurityAPI>,
-                                            es_message_t *),
-                       SNTDecisionCache *decisionCache, bool json, NSString *variant) {
+                                            es_message_t*),
+                       SNTDecisionCache* decisionCache, bool json, NSString* variant) {
   return SerializeAndCheck(
       eventType,
-      ^bool(std::shared_ptr<MockEndpointSecurityAPI> esapi, es_message_t *msg) {
+      ^bool(std::shared_ptr<MockEndpointSecurityAPI> esapi, es_message_t* msg) {
         messageSetup(esapi, msg);
         return true;
       },
@@ -366,10 +368,10 @@ void SerializeAndCheck(es_event_type_t eventType,
 }
 
 void SerializeAndCheckNonESEvents(
-    uint32_t minAssociatedESVersion, es_event_type_t eventType, NSString *filename,
-    bool (^messageSetup)(std::shared_ptr<MockEndpointSecurityAPI>, es_message_t *),
+    uint32_t minAssociatedESVersion, es_event_type_t eventType, NSString* filename,
+    bool (^messageSetup)(std::shared_ptr<MockEndpointSecurityAPI>, es_message_t*),
     std::vector<uint8_t> (^RunSerializer)(std::shared_ptr<Serializer> serializer,
-                                          const Message &msg)) {
+                                          const Message& msg)) {
   std::shared_ptr<MockEndpointSecurityAPI> mockESApi = std::make_shared<MockEndpointSecurityAPI>();
   mockESApi->SetExpectationsRetainReleaseMessage();
   std::shared_ptr<Serializer> bs = Protobuf::Create(mockESApi, nil);
@@ -401,7 +403,7 @@ void SerializeAndCheckNonESEvents(
     ::pbv1::SantaMessage santaMsg;
     XCTAssertTrue(santaMsg.ParseFromString(protoStr));
     std::string got = ConvertMessageToJsonString(santaMsg);
-    NSString *wantData = LoadTestJson(filename, esMsg.version);
+    NSString* wantData = LoadTestJson(filename, esMsg.version);
 
     XCTAssertEqualObjects([NSString stringWithUTF8String:got.c_str()], wantData,
                           @"Result does not match expectations. Version: %d, Filename: %@",
@@ -459,29 +461,29 @@ void SerializeAndCheckNonESEvents(
 }
 
 - (void)serializeAndCheckEvent:(es_event_type_t)eventType
-                       variant:(NSString *)variant
+                       variant:(NSString*)variant
       shouldHandleMessageSetup:(bool (^)(std::shared_ptr<MockEndpointSecurityAPI>,
-                                         es_message_t *))shouldHandleMessageSetup {
+                                         es_message_t*))shouldHandleMessageSetup {
   SerializeAndCheck(eventType, shouldHandleMessageSetup, self.mockDecisionCache, false, variant);
 }
 
 - (void)serializeAndCheckEvent:(es_event_type_t)eventType
                   messageSetup:(void (^)(std::shared_ptr<MockEndpointSecurityAPI>,
-                                         es_message_t *))messageSetup
+                                         es_message_t*))messageSetup
                           json:(BOOL)json {
   SerializeAndCheck(eventType, messageSetup, self.mockDecisionCache, (bool)json, nil);
 }
 
 - (void)serializeAndCheckEvent:(es_event_type_t)eventType
                   messageSetup:(void (^)(std::shared_ptr<MockEndpointSecurityAPI>,
-                                         es_message_t *))messageSetup {
+                                         es_message_t*))messageSetup {
   SerializeAndCheck(eventType, messageSetup, self.mockDecisionCache, false, nil);
 }
 
 - (void)serializeAndCheckEvent:(es_event_type_t)eventType
                   messageSetup:(void (^)(std::shared_ptr<MockEndpointSecurityAPI>,
-                                         es_message_t *))messageSetup
-                       variant:(NSString *)variant {
+                                         es_message_t*))messageSetup
+                       variant:(NSString*)variant {
   SerializeAndCheck(eventType, messageSetup, self.mockDecisionCache, false, variant);
 }
 
@@ -490,7 +492,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_CLOSE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.close.modified = true;
                     esMsg->event.close.target = &file;
                   }];
@@ -502,7 +504,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_EXCHANGEDATA
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.exchangedata.file1 = &file1;
                     esMsg->event.exchangedata.file2 = &file2;
                   }];
@@ -518,6 +520,7 @@ void SerializeAndCheckNonESEvents(
       {SNTEventStateBlockScope, ::pbv1::Execution::DECISION_DENY},
       {SNTEventStateBlockTeamID, ::pbv1::Execution::DECISION_DENY},
       {SNTEventStateBlockLongPath, ::pbv1::Execution::DECISION_DENY},
+      {SNTEventStateBlockCELFallback, ::pbv1::Execution::DECISION_DENY},
       {SNTEventStateAllowUnknown, ::pbv1::Execution::DECISION_ALLOW},
       {SNTEventStateAllowBinary, ::pbv1::Execution::DECISION_ALLOW},
       {SNTEventStateAllowCertificate, ::pbv1::Execution::DECISION_ALLOW},
@@ -528,9 +531,11 @@ void SerializeAndCheckNonESEvents(
       {SNTEventStateAllowTransitive, ::pbv1::Execution::DECISION_ALLOW},
       {SNTEventStateAllowPendingTransitive, ::pbv1::Execution::DECISION_ALLOW},
       {SNTEventStateAllowTeamID, ::pbv1::Execution::DECISION_ALLOW},
+      {SNTEventStateAllowCELFallback, ::pbv1::Execution::DECISION_ALLOW},
+      {SNTEventStateAllowPlatform, ::pbv1::Execution::DECISION_ALLOW},
   };
 
-  for (const auto &kv : stateToDecision) {
+  for (const auto& kv : stateToDecision) {
     XCTAssertEqual(santa::GetDecisionEnum(kv.first), kv.second, @"Bad decision for state: %llu",
                    kv.first);
   }
@@ -551,6 +556,9 @@ void SerializeAndCheckNonESEvents(
       case SNTEventStateBlockLongPath: want = ::pbv1::Execution::REASON_LONG_PATH; break;
       case SNTEventStateBlockSigningID: want = ::pbv1::Execution::REASON_SIGNING_ID; break;
       case SNTEventStateBlockCDHash: want = ::pbv1::Execution::REASON_CDHASH; break;
+      case SNTEventStateBlockBundleID: want = ::pbv1::Execution::REASON_UNKNOWN; break;
+      case SNTEventStateAllowBundleID: want = ::pbv1::Execution::REASON_UNKNOWN; break;
+      case SNTEventStateBlockCELFallback: want = ::pbv1::Execution::REASON_CEL_FALLBACK; break;
       case SNTEventStateAllowUnknown: want = ::pbv1::Execution::REASON_UNKNOWN; break;
       case SNTEventStateAllowBinary: want = ::pbv1::Execution::REASON_BINARY; break;
       case SNTEventStateAllowCertificate: want = ::pbv1::Execution::REASON_CERT; break;
@@ -567,6 +575,8 @@ void SerializeAndCheckNonESEvents(
       case SNTEventStateAllowLocalSigningID: want = ::pbv1::Execution::REASON_SIGNING_ID; break;
       case SNTEventStateAllowCompilerSigningID: want = ::pbv1::Execution::REASON_SIGNING_ID; break;
       case SNTEventStateAllowCompilerCDHash: want = ::pbv1::Execution::REASON_CDHASH; break;
+      case SNTEventStateAllowCELFallback: want = ::pbv1::Execution::REASON_CEL_FALLBACK; break;
+      case SNTEventStateAllowPlatform: want = ::pbv1::Execution::REASON_PLATFORM; break;
       case SNTEventStateBlock: want = ::pbv1::Execution::REASON_UNKNOWN; break;
       case SNTEventStateAllow: want = ::pbv1::Execution::REASON_UNKNOWN; break;
     }
@@ -585,7 +595,7 @@ void SerializeAndCheckNonESEvents(
       {(SNTClientMode)123, ::pbv1::Execution::MODE_UNKNOWN},
   };
 
-  for (const auto &kv : clientModeToExecMode) {
+  for (const auto& kv : clientModeToExecMode) {
     XCTAssertEqual(santa::GetModeEnum(kv.first), kv.second, @"Bad mode for client mode: %ld",
                    kv.first);
   }
@@ -606,7 +616,7 @@ void SerializeAndCheckNonESEvents(
       {11 /* PROX_FDTYPE_NEXUS */, ::pbv1::FileDescriptor::FD_TYPE_NEXUS},
   };
 
-  for (const auto &kv : fdtypeToEnumType) {
+  for (const auto& kv : fdtypeToEnumType) {
     XCTAssertEqual(santa::GetFileDescriptorType(kv.first), kv.second,
                    @"Bad fd type name for fdtype: %u", kv.first);
   }
@@ -629,7 +639,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_EXEC
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.exec.target = &procTarget;
                     esMsg->event.exec.cwd = &fileCwd;
                     esMsg->event.exec.script = &fileScript;
@@ -680,7 +690,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_EXEC
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.exec.target = &procTarget;
                     esMsg->event.exec.cwd = &fileCwd;
                     esMsg->event.exec.script = &fileScript;
@@ -721,7 +731,7 @@ void SerializeAndCheckNonESEvents(
   {
     ::pbv1::Execution pbExec;
 
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.entitlements = @{@"com.northpolesec.test" : @(YES)};
 
     XCTAssertEqual(0, pbExec.entitlement_info().entitlements_size());
@@ -739,7 +749,7 @@ void SerializeAndCheckNonESEvents(
   {
     ::pbv1::Execution pbExec;
 
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.entitlements = @{@"com.northpolesec.test" : @(YES), @"com.northpolesec.test2" : @(NO)};
     cd.entitlementsFiltered = YES;
 
@@ -758,13 +768,13 @@ void SerializeAndCheckNonESEvents(
   // When entitlements are clipped, `entitlements_filtered` is set to true
   {
     ::pbv1::Execution pbExec;
-    NSMutableDictionary *ents = [NSMutableDictionary dictionary];
+    NSMutableDictionary* ents = [NSMutableDictionary dictionary];
 
     for (int i = 0; i < 100; i++) {
       ents[[NSString stringWithFormat:@"k%d", i]] = @(i);
     }
 
-    SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
+    SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
     cd.entitlements = ents;
 
     XCTAssertEqual(0, pbExec.entitlement_info().entitlements_size());
@@ -784,15 +794,15 @@ void SerializeAndCheckNonESEvents(
   memset(cdhash, 'A', sizeof(cdhash));
   es_string_token_t sid = MakeESStringToken("my.sid");
   es_string_token_t tid = MakeESStringToken("my.tid");
-  NSDate *secSigningTime = [NSDate dateWithTimeIntervalSince1970:1753333333.123];
-  NSDate *signingTime = [NSDate dateWithTimeIntervalSince1970:1754444444.456];
+  NSDate* secSigningTime = [NSDate dateWithTimeIntervalSince1970:1753333333.123];
+  NSDate* signingTime = [NSDate dateWithTimeIntervalSince1970:1754444444.456];
 
   // Encode with no signing times specified
   {
     ::pbv1::CodeSignature cs;
     EncodeCodeSignature(&cs, cdhash, sid, tid);
     XCTAssertCppStringEqual(cs.cdhash(),
-                            std::string(reinterpret_cast<const char *>(cdhash), sizeof(cdhash)));
+                            std::string(reinterpret_cast<const char*>(cdhash), sizeof(cdhash)));
     XCTAssertCppStringEqual(cs.signing_id(), sid.data);
     XCTAssertCppStringEqual(cs.team_id(), tid.data);
     XCTAssertFalse(cs.has_secure_signing_time());
@@ -803,7 +813,7 @@ void SerializeAndCheckNonESEvents(
   {
     ::pbv1::CodeSignature cs;
     EncodeCodeSignature(&cs, cdhash, sid, tid, secSigningTime);
-    NSDate *got = NSDateFromProtobuf(cs.secure_signing_time());
+    NSDate* got = NSDateFromProtobuf(cs.secure_signing_time());
     XCTAssertEqualObjects(got, secSigningTime);
     XCTAssertFalse(cs.has_signing_time());
   }
@@ -812,7 +822,7 @@ void SerializeAndCheckNonESEvents(
   {
     ::pbv1::CodeSignature cs;
     EncodeCodeSignature(&cs, cdhash, sid, tid, secSigningTime, signingTime);
-    NSDate *got = NSDateFromProtobuf(cs.secure_signing_time());
+    NSDate* got = NSDateFromProtobuf(cs.secure_signing_time());
     XCTAssertEqualObjects(got, secSigningTime);
     got = NSDateFromProtobuf(cs.signing_time());
     XCTAssertEqualObjects(got, signingTime);
@@ -822,7 +832,7 @@ void SerializeAndCheckNonESEvents(
 - (void)testSerializeMessageExit {
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_EXIT
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.exit.stat = W_EXITCODE(1, 0);
                   }];
 }
@@ -859,7 +869,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_FORK
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.fork.child = &procChild;
                   }];
 }
@@ -871,7 +881,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_LINK
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.link.source = &fileSource;
                     esMsg->event.link.target_dir = &fileTargetDir;
                     esMsg->event.link.target_filename = targetTok;
@@ -885,7 +895,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_RENAME
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.rename.source = &fileSource;
                     // Test new and existing destination types
                     if (esMsg->version == 4) {
@@ -905,7 +915,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_UNLINK
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.unlink.target = &fileTarget;
                     esMsg->event.unlink.parent_dir = &fileTargetParent;
                   }];
@@ -914,7 +924,7 @@ void SerializeAndCheckNonESEvents(
 - (void)testSerializeMessageCodesigningInvalidated {
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_CS_INVALIDATED
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                   }
                           json:NO];
 }
@@ -926,7 +936,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_CLONE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.clone.source = &fileSource;
                     esMsg->event.clone.target_dir = &fileTargetDir;
                     esMsg->event.clone.target_name = targetTok;
@@ -940,7 +950,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_COPYFILE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.copyfile.source = &fileSource;
                     esMsg->event.copyfile.target_dir = &fileTargetDir;
                     esMsg->event.copyfile.target_name = targetTok;
@@ -965,7 +975,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_LW_SESSION_LOGIN
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.lw_session_login = &lwLogin;
                   }];
 }
@@ -978,7 +988,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_LW_SESSION_LOGOUT
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.lw_session_logout = &lwLogout;
                   }];
 }
@@ -991,7 +1001,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_LW_SESSION_LOCK
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.lw_session_lock = &lwLock;
                   }];
 }
@@ -1004,7 +1014,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_LW_SESSION_UNLOCK
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.lw_session_unlock = &lwUnlock;
                   }];
 }
@@ -1024,7 +1034,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_SCREENSHARING_ATTACH
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.screensharing_attach = &attach;
                   }];
 
@@ -1037,7 +1047,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_SCREENSHARING_ATTACH
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.screensharing_attach = &attach;
                   }
                        variant:@"unset_fields"];
@@ -1053,7 +1063,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_SCREENSHARING_DETACH
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.screensharing_detach = &detach;
                   }];
 }
@@ -1071,7 +1081,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_OPENSSH_LOGIN
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.openssh_login = &sshLogin;
                   }];
 
@@ -1084,7 +1094,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_OPENSSH_LOGIN
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.openssh_login = &sshLogin;
                   }
                        variant:@"failed_attempt"];
@@ -1100,7 +1110,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_OPENSSH_LOGOUT
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.openssh_logout = &sshLogout;
                   }];
 }
@@ -1116,7 +1126,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_LOGIN_LOGIN
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.login_login = &login;
                   }];
 
@@ -1126,7 +1136,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_LOGIN_LOGIN
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.login_login = &login;
                   }
                        variant:@"failed_attempt"];
@@ -1141,7 +1151,7 @@ void SerializeAndCheckNonESEvents(
       {(es_address_type_t)1234, ::pbv1::SocketAddress::TYPE_UNKNOWN},
   };
 
-  for (const auto &kv : esToSantaAddrType) {
+  for (const auto& kv : esToSantaAddrType) {
     XCTAssertEqual(santa::GetSocketAddressType(kv.first), kv.second);
   }
 }
@@ -1161,7 +1171,7 @@ void SerializeAndCheckNonESEvents(
       {(es_openssh_login_result_type_t)1234, ::pbv1::OpenSSHLogin::RESULT_UNKNOWN},
   };
 
-  for (const auto &kv : esToSantaOpenSSHResultType) {
+  for (const auto& kv : esToSantaOpenSSHResultType) {
     XCTAssertEqual(santa::GetOpenSSHLoginResultType(kv.first), kv.second);
   }
 }
@@ -1190,7 +1200,7 @@ void SerializeAndCheckNonESEvents(
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                        variant:@"od"
       shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                     es_message_t *esMsg) {
+                                     es_message_t* esMsg) {
         esMsg->event.authentication = &authenticationEvent;
         return true;
       }];
@@ -1200,7 +1210,7 @@ void SerializeAndCheckNonESEvents(
     [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                          variant:@"od_missing_auth_instigator"
         shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                       es_message_t *esMsg) {
+                                       es_message_t* esMsg) {
           if (esMsg->version < 8) {
             return false;
           }
@@ -1219,7 +1229,7 @@ void SerializeAndCheckNonESEvents(
       {(es_touchid_mode_t)1234, ::pbv1::AuthenticationTouchID::MODE_UNKNOWN},
   };
 
-  for (const auto &kv : esToSantaTouchIDMode) {
+  for (const auto& kv : esToSantaTouchIDMode) {
     XCTAssertEqual(santa::GetAuthenticationTouchIDMode(kv.first), kv.second);
   }
 }
@@ -1250,7 +1260,7 @@ void SerializeAndCheckNonESEvents(
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                        variant:@"touchid"
       shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                     es_message_t *esMsg) {
+                                     es_message_t* esMsg) {
         esMsg->event.authentication = &authenticationEvent;
         return true;
       }];
@@ -1260,7 +1270,7 @@ void SerializeAndCheckNonESEvents(
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                        variant:@"touchid_no_uid"
       shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                     es_message_t *esMsg) {
+                                     es_message_t* esMsg) {
         esMsg->event.authentication = &authenticationEvent;
         return true;
       }];
@@ -1270,7 +1280,7 @@ void SerializeAndCheckNonESEvents(
     [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                          variant:@"touchid_missing_auth_instigator"
         shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                       es_message_t *esMsg) {
+                                       es_message_t* esMsg) {
           if (esMsg->version < 8) {
             return false;
           }
@@ -1305,7 +1315,7 @@ void SerializeAndCheckNonESEvents(
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                        variant:@"token"
       shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                     es_message_t *esMsg) {
+                                     es_message_t* esMsg) {
         esMsg->event.authentication = &authenticationEvent;
         return true;
       }];
@@ -1315,7 +1325,7 @@ void SerializeAndCheckNonESEvents(
     [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                          variant:@"token_missing_auth_instigator"
         shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                       es_message_t *esMsg) {
+                                       es_message_t* esMsg) {
           if (esMsg->version < 8) {
             return false;
           }
@@ -1334,7 +1344,7 @@ void SerializeAndCheckNonESEvents(
       {(es_auto_unlock_type_t)1234, ::pbv1::AuthenticationAutoUnlock::TYPE_UNKNOWN},
   };
 
-  for (const auto &kv : esToSantaAutoUnlockType) {
+  for (const auto& kv : esToSantaAutoUnlockType) {
     XCTAssertEqual(santa::GetAuthenticationAutoUnlockType(kv.first), kv.second);
   }
 }
@@ -1354,7 +1364,7 @@ void SerializeAndCheckNonESEvents(
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                        variant:@"auto_unlock"
       shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                     es_message_t *esMsg) {
+                                     es_message_t* esMsg) {
         esMsg->event.authentication = &authenticationEvent;
         return true;
       }];
@@ -1364,7 +1374,7 @@ void SerializeAndCheckNonESEvents(
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_AUTHENTICATION
                        variant:@"auto_unlock_missing_uid"
       shouldHandleMessageSetup:^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                     es_message_t *esMsg) {
+                                     es_message_t* esMsg) {
         esMsg->event.authentication = &authenticationEvent;
         return true;
       }];
@@ -1380,7 +1390,7 @@ void SerializeAndCheckNonESEvents(
       {(es_btm_item_type_t)1234, ::pbv1::LaunchItem::ITEM_TYPE_UNKNOWN},
   };
 
-  for (const auto &kv : launchItemTypeToEnum) {
+  for (const auto& kv : launchItemTypeToEnum) {
     XCTAssertEqual(santa::GetBTMLaunchItemType(kv.first), kv.second);
   }
 }
@@ -1420,7 +1430,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_ADD
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.btm_launch_item_add = &launchItem;
                   }];
 
@@ -1431,7 +1441,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_ADD
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.btm_launch_item_add = &launchItem;
                   }
                        variant:@"relative"];
@@ -1440,7 +1450,7 @@ void SerializeAndCheckNonESEvents(
   item.item_type = ES_BTM_ITEM_TYPE_AGENT;
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_ADD
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.btm_launch_item_add = &launchItem;
                   }
                        variant:@"relative_null_app"];
@@ -1449,7 +1459,7 @@ void SerializeAndCheckNonESEvents(
   launchItem.instigator = &instigatorProc;
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_ADD
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.btm_launch_item_add = &launchItem;
                   }
                        variant:@"null_app"];
@@ -1489,7 +1499,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_REMOVE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.btm_launch_item_remove = &launchItem;
                   }];
 
@@ -1500,7 +1510,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_REMOVE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.btm_launch_item_remove = &launchItem;
                   }
                        variant:@"relative"];
@@ -1510,7 +1520,7 @@ void SerializeAndCheckNonESEvents(
   item.item_type = ES_BTM_ITEM_TYPE_AGENT;
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_BTM_LAUNCH_ITEM_REMOVE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.btm_launch_item_remove = &launchItem;
                   }
                        variant:@"relative_null_app"];
@@ -1526,7 +1536,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_XP_MALWARE_DETECTED
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.xp_malware_detected = &xp;
                   }];
 }
@@ -1546,17 +1556,38 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_XP_MALWARE_REMEDIATED
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.xp_malware_remediated = &xp;
                   }];
 
   xp.remediated_process_audit_token = NULL;
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_XP_MALWARE_REMEDIATED
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.xp_malware_remediated = &xp;
                   }
                        variant:@"null_token"];
+}
+
+- (void)testSerializeMessageProcSuspendResume {
+  es_file_t targetFile = MakeESFile("targetpath");
+  __block es_process_t targetProc =
+      MakeESProcess(&targetFile, MakeAuditToken(99, 100), MakeAuditToken(56, 78));
+
+  [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_PROC_SUSPEND_RESUME
+                  messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
+                                 es_message_t* esMsg) {
+                    esMsg->event.proc_suspend_resume.type = ES_PROC_SUSPEND_RESUME_TYPE_SUSPEND;
+                    esMsg->event.proc_suspend_resume.target = &targetProc;
+                  }];
+
+  [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_PROC_SUSPEND_RESUME
+                  messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
+                                 es_message_t* esMsg) {
+                    esMsg->event.proc_suspend_resume.type = ES_PROC_SUSPEND_RESUME_TYPE_RESUME;
+                    esMsg->event.proc_suspend_resume.target = NULL;
+                  }
+                       variant:@"null_target"];
 }
 
 #if HAVE_MACOS_15
@@ -1581,7 +1612,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_GATEKEEPER_USER_OVERRIDE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.gatekeeper_user_override = &gatekeeper;
                   }];
 
@@ -1590,7 +1621,7 @@ void SerializeAndCheckNonESEvents(
   gatekeeper.signing_info = NULL;
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_GATEKEEPER_USER_OVERRIDE
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.gatekeeper_user_override = &gatekeeper;
                   }
                        variant:@"path_only"];
@@ -1611,7 +1642,7 @@ void SerializeAndCheckNonESEvents(
       {(es_tcc_identity_type_t)1234, ::pbv1::TCCModification::IDENTITY_TYPE_UNKNOWN},
   };
 
-  for (const auto &kv : identityTypeToString) {
+  for (const auto& kv : identityTypeToString) {
     XCTAssertEqual(santa::GetTCCIdentityType(kv.first), kv.second);
   }
 }
@@ -1623,7 +1654,7 @@ void SerializeAndCheckNonESEvents(
       {(es_tcc_event_type_t)1234, ::pbv1::TCCModification::EVENT_TYPE_UNKNOWN},
   };
 
-  for (const auto &kv : eventTypeToString) {
+  for (const auto& kv : eventTypeToString) {
     XCTAssertEqual(santa::GetTCCEventType(kv.first), kv.second);
   }
 }
@@ -1647,7 +1678,7 @@ void SerializeAndCheckNonESEvents(
            ::pbv1::TCCModification::AUTHORIZATION_RIGHT_UNKNOWN},
       };
 
-  for (const auto &kv : authRightToString) {
+  for (const auto& kv : authRightToString) {
     XCTAssertEqual(santa::GetTCCAuthorizationRight(kv.first), kv.second);
   }
 }
@@ -1684,7 +1715,7 @@ void SerializeAndCheckNonESEvents(
            ::pbv1::TCCModification::AUTHORIZATION_REASON_UNKNOWN},
       };
 
-  for (const auto &kv : authReasonToString) {
+  for (const auto& kv : authReasonToString) {
     XCTAssertEqual(santa::GetTCCAuthorizationReason(kv.first), kv.second);
   }
 }
@@ -1716,7 +1747,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_TCC_MODIFY
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.tcc_modify = &tcc;
                   }];
 
@@ -1726,7 +1757,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_TCC_MODIFY
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.tcc_modify = &tcc;
                   }
                        variant:@"null_trigger"];
@@ -1735,7 +1766,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_TCC_MODIFY
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.tcc_modify = &tcc;
                   }
                        variant:@"null_trigger_responsible"];
@@ -1744,7 +1775,7 @@ void SerializeAndCheckNonESEvents(
 
   [self serializeAndCheckEvent:ES_EVENT_TYPE_NOTIFY_TCC_MODIFY
                   messageSetup:^(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                 es_message_t *esMsg) {
+                                 es_message_t* esMsg) {
                     esMsg->event.tcc_modify = &tcc;
                   }
                        variant:@"null_everything"];
@@ -1766,7 +1797,7 @@ void SerializeAndCheckNonESEvents(
       {(es_event_type_t)1234, ::pbv1::FileAccess::ACCESS_TYPE_UNKNOWN},
   };
 
-  for (const auto &kv : eventTypeToAccessType) {
+  for (const auto& kv : eventTypeToAccessType) {
     XCTAssertEqual(santa::GetAccessType(kv.first), kv.second);
   }
 }
@@ -1786,7 +1817,7 @@ void SerializeAndCheckNonESEvents(
           {(FileAccessPolicyDecision)1234, ::pbv1::FileAccess::POLICY_DECISION_UNKNOWN},
   };
 
-  for (const auto &kv : policyDecisionEnumToProto) {
+  for (const auto& kv : policyDecisionEnumToProto) {
     XCTAssertEqual(santa::GetPolicyDecision(kv.first), kv.second);
   }
 }
@@ -1797,75 +1828,75 @@ void SerializeAndCheckNonESEvents(
 
   SerializeAndCheckNonESEvents(
       6, ES_EVENT_TYPE_AUTH_OPEN, @"file_access.json",
-      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t *esMsg) {
+      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t* esMsg) {
         esMsg->event.open.file = &openFile;
         // Prime message path targets
         return true;
       },
-      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message &msg) {
+      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message& msg) {
         return serializer->SerializeFileAccess(
             "policy_version", "policy_name", msg, Enricher().Enrich(*msg->process), 0,
-            Enricher().Enrich(openFile), FileAccessPolicyDecision::kDenied, "abc123");
+            Enricher().Enrich(openFile), FileAccessPolicyDecision::kDenied, "abc123", 0);
       });
 
   SerializeAndCheckNonESEvents(
       6, ES_EVENT_TYPE_AUTH_OPEN, @"file_access_not_enriched.json",
-      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t *esMsg) {
+      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t* esMsg) {
         esMsg->event.open.file = &openFile;
         // Prime message path targets
         return true;
       },
-      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message &msg) {
+      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message& msg) {
         return serializer->SerializeFileAccess(
             "policy_version", "policy_name", msg, Enricher().Enrich(*msg->process), 0,
             santa::EnrichedFile(std::nullopt, std::nullopt, std::nullopt),
-            FileAccessPolicyDecision::kDenied, "abc123");
+            FileAccessPolicyDecision::kDenied, "abc123", 0);
       });
 
   SerializeAndCheckNonESEvents(
       6, ES_EVENT_TYPE_AUTH_LINK, @"file_access_target_without_file.json",
-      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t *esMsg) {
+      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t* esMsg) {
         esMsg->event.link.source = &openFile;
         esMsg->event.link.target_dir = &linkTargetDir;
         esMsg->event.link.target_filename = MakeESStringToken("tgt_link_name");
         // Prime message path targets
         return true;
       },
-      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message &msg) {
+      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message& msg) {
         return serializer->SerializeFileAccess(
             "policy_version", "policy_name", msg, Enricher().Enrich(*msg->process), 1,
             santa::EnrichedFile(std::nullopt, std::nullopt, std::nullopt),
-            FileAccessPolicyDecision::kDenied, "abc123");
+            FileAccessPolicyDecision::kDenied, "abc123", 0);
       });
 
   // This state shouldn't be possible. But ensure the code handles it.
   SerializeAndCheckNonESEvents(
       6, ES_EVENT_TYPE_AUTH_OPEN, @"file_access_no_event_not_enriched.json",
-      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t *esMsg) {
+      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t* esMsg) {
         esMsg->event.open.file = &openFile;
         // Note: Intentionally not priming message targets
         return false;
       },
-      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message &msg) {
+      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message& msg) {
         return serializer->SerializeFileAccess(
             "policy_version", "policy_name", msg, Enricher().Enrich(*msg->process), 0,
             santa::EnrichedFile(std::nullopt, std::nullopt, std::nullopt),
-            FileAccessPolicyDecision::kDenied, "abc123");
+            FileAccessPolicyDecision::kDenied, "abc123", 0);
       });
 
   // This state shouldn't be possible. But ensure the code handles it.
   SerializeAndCheckNonESEvents(
       6, ES_EVENT_TYPE_AUTH_OPEN, @"file_access_bad_path_target.json",
-      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t *esMsg) {
+      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t* esMsg) {
         esMsg->event.open.file = &openFile;
         // Prime message path targets
         return true;
       },
-      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message &msg) {
+      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message& msg) {
         return serializer->SerializeFileAccess(
             "policy_version", "policy_name", msg, Enricher().Enrich(*msg->process), 111,
             santa::EnrichedFile(std::nullopt, std::nullopt, std::nullopt),
-            FileAccessPolicyDecision::kDenied, "abc123");
+            FileAccessPolicyDecision::kDenied, "abc123", 0);
       });
 }
 
@@ -1873,17 +1904,17 @@ void SerializeAndCheckNonESEvents(
   __block es_file_t closeFile = MakeESFile("close_file", MakeStat(300));
   SerializeAndCheckNonESEvents(
       1, ES_EVENT_TYPE_NOTIFY_CLOSE, @"allowlist.json",
-      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t *esMsg) {
+      ^bool(std::shared_ptr<MockEndpointSecurityAPI> mockESApi, es_message_t* esMsg) {
         esMsg->event.close.target = &closeFile;
         return false;
       },
-      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message &msg) {
-        return serializer->SerializeAllowlist(msg, "hash_value");
+      ^std::vector<uint8_t>(std::shared_ptr<Serializer> serializer, const Message& msg) {
+        return serializer->SerializeAllowlist(msg, "hash_value", "close_file");
       });
 }
 
 - (void)testSerializeBundleHashingEvent {
-  SNTStoredExecutionEvent *se = [[SNTStoredExecutionEvent alloc] init];
+  SNTStoredExecutionEvent* se = [[SNTStoredExecutionEvent alloc] init];
 
   se.fileSHA256 = @"file_hash";
   se.fileBundleHash = @"file_bundle_hash";
@@ -1899,7 +1930,7 @@ void SerializeAndCheckNonESEvents(
   XCTAssertTrue(santaMsg.ParseFromString(protoStr));
   XCTAssertTrue(santaMsg.has_bundle());
 
-  const ::pbv1::Bundle &pbBundle = santaMsg.bundle();
+  const ::pbv1::Bundle& pbBundle = santaMsg.bundle();
 
   ::pbv1::Hash pbHash = pbBundle.file_hash();
   XCTAssertEqualObjects(@(pbHash.hash().c_str()), se.fileSHA256);
@@ -1916,7 +1947,7 @@ void SerializeAndCheckNonESEvents(
 }
 
 - (void)testSerializeDiskAppearedAllowed {
-  NSDictionary *props = @{
+  NSDictionary* props = @{
     @"DADevicePath" : @"",
     @"DADeviceVendor" : @"vendor",
     @"DADeviceModel" : @"model",
@@ -1934,7 +1965,7 @@ void SerializeAndCheckNonESEvents(
   XCTAssertTrue(santaMsg.ParseFromString(protoStr));
   XCTAssertTrue(santaMsg.has_disk());
 
-  const ::pbv1::Disk &pbDisk = santaMsg.disk();
+  const ::pbv1::Disk& pbDisk = santaMsg.disk();
 
   XCTAssertEqual(pbDisk.action(), ::pbv1::Disk::ACTION_APPEARED);
 
@@ -1954,7 +1985,7 @@ void SerializeAndCheckNonESEvents(
 }
 
 - (void)testSerializeDiskAppearedBlocked {
-  NSDictionary *props = @{
+  NSDictionary* props = @{
     @"DAVolumePath" : [NSURL URLWithString:@"/Volumes/USB"],
     @"DAVolumeKind" : @"smbfs",
     @"SNTMountFromName" : @"/dev/disk2s1",
@@ -1967,7 +1998,7 @@ void SerializeAndCheckNonESEvents(
   XCTAssertTrue(santaMsg.ParseFromString(protoStr));
   XCTAssertTrue(santaMsg.has_disk());
 
-  const ::pbv1::Disk &pbDisk = santaMsg.disk();
+  const ::pbv1::Disk& pbDisk = santaMsg.disk();
 
   XCTAssertEqual(pbDisk.action(), ::pbv1::Disk::ACTION_BLOCKED);
 
@@ -1984,7 +2015,7 @@ void SerializeAndCheckNonESEvents(
 }
 
 - (void)testSerializeDiskDisppeared {
-  NSDictionary *props = @{
+  NSDictionary* props = @{
     @"DADevicePath" : @"",
     @"DADeviceVendor" : @"vendor",
     @"DADeviceModel" : @"model",
@@ -2002,7 +2033,7 @@ void SerializeAndCheckNonESEvents(
   XCTAssertTrue(santaMsg.ParseFromString(protoStr));
   XCTAssertTrue(santaMsg.has_disk());
 
-  const ::pbv1::Disk &pbDisk = santaMsg.disk();
+  const ::pbv1::Disk& pbDisk = santaMsg.disk();
 
   XCTAssertEqual(pbDisk.action(), ::pbv1::Disk::ACTION_DISAPPEARED);
 
@@ -2018,6 +2049,95 @@ void SerializeAndCheckNonESEvents(
   // Note: `DAAppearanceTime` is treated as a reference time since 2001 and is converted to a
   // reference time of 1970. Skip the calculation in the test here, just ensure the value is set.
   XCTAssertGreaterThan(pbDisk.appearance().seconds(), 1);
+}
+
+- (void)testSerializeExecRuleId {
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+
+  es_file_t procFile = MakeESFile("foo", MakeStat(100));
+  es_file_t procFileTarget = MakeESFile("fooexec", MakeStat(300));
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_process_t procTarget =
+      MakeESProcess(&procFileTarget, MakeAuditToken(23, 45), MakeAuditToken(67, 89));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_EXEC, &proc);
+  esMsg.event.exec.target = &procTarget;
+  esMsg.event.exec.last_fd = 0;
+
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  EXPECT_CALL(*mockESApi, ExecArgCount).WillOnce(testing::Return(0));
+  EXPECT_CALL(*mockESApi, ExecEnvCount).WillOnce(testing::Return(0));
+  if (esMsg.version >= 4) {
+    EXPECT_CALL(*mockESApi, ExecFDCount).WillOnce(testing::Return(0));
+  }
+
+  SNTCachedDecision* cd = [[SNTCachedDecision alloc] init];
+  cd.decision = SNTEventStateAllowBinary;
+  cd.decisionClientMode = SNTClientModeLockdown;
+  cd.ruleId = 12345;
+
+  std::shared_ptr<Serializer> serializer = Protobuf::Create(mockESApi, nil);
+  auto enrichedMsg = Enricher().Enrich(Message(mockESApi, &esMsg));
+
+  const auto& execMsg = std::get<santa::EnrichedExec>(enrichedMsg->GetEnrichedMessage());
+  std::vector<uint8_t> vec = serializer->SerializeMessage(execMsg, cd);
+
+  ::pbv1::SantaMessage santaMsg;
+  XCTAssertTrue(santaMsg.ParseFromString(std::string(vec.begin(), vec.end())));
+  XCTAssertTrue(santaMsg.has_execution());
+  XCTAssertEqual(santaMsg.execution().rule_id(), 12345LL);
+
+  // Verify rule_id is absent when 0
+  cd.ruleId = 0;
+  mockESApi->SetExpectationsRetainReleaseMessage();
+  EXPECT_CALL(*mockESApi, ExecArgCount).WillOnce(testing::Return(0));
+  EXPECT_CALL(*mockESApi, ExecEnvCount).WillOnce(testing::Return(0));
+  if (esMsg.version >= 4) {
+    EXPECT_CALL(*mockESApi, ExecFDCount).WillOnce(testing::Return(0));
+  }
+
+  auto enrichedMsg2 = Enricher().Enrich(Message(mockESApi, &esMsg));
+  const auto& execMsg2 = std::get<santa::EnrichedExec>(enrichedMsg2->GetEnrichedMessage());
+  vec = serializer->SerializeMessage(execMsg2, cd);
+
+  ::pbv1::SantaMessage santaMsg2;
+  XCTAssertTrue(santaMsg2.ParseFromString(std::string(vec.begin(), vec.end())));
+  XCTAssertTrue(santaMsg2.has_execution());
+  XCTAssertFalse(santaMsg2.execution().has_rule_id());
+}
+
+- (void)testSerializeFileAccessRuleId {
+  auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
+  mockESApi->SetExpectationsRetainReleaseMessage();
+
+  es_file_t procFile = MakeESFile("foo", MakeStat(100));
+  es_file_t openFile = MakeESFile("open_file", MakeStat(300));
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_AUTH_OPEN, &proc);
+  esMsg.event.open.file = &openFile;
+
+  std::shared_ptr<Serializer> serializer = Protobuf::Create(mockESApi, nil);
+  Message msg(mockESApi, &esMsg);
+  (void)msg.PathTargets();
+
+  // Non-zero rule_id
+  std::vector<uint8_t> vec = serializer->SerializeFileAccess(
+      "v1", "policy", msg, Enricher().Enrich(*msg->process), 0, Enricher().Enrich(openFile),
+      FileAccessPolicyDecision::kDenied, "op123", 99999);
+
+  ::pbv1::SantaMessage santaMsg;
+  XCTAssertTrue(santaMsg.ParseFromString(std::string(vec.begin(), vec.end())));
+  XCTAssertTrue(santaMsg.has_file_access());
+  XCTAssertEqual(santaMsg.file_access().rule_id(), 99999LL);
+
+  // Zero rule_id should not be set
+  vec = serializer->SerializeFileAccess("v1", "policy", msg, Enricher().Enrich(*msg->process), 0,
+                                        Enricher().Enrich(openFile),
+                                        FileAccessPolicyDecision::kDenied, "op123", 0);
+
+  ::pbv1::SantaMessage santaMsg2;
+  XCTAssertTrue(santaMsg2.ParseFromString(std::string(vec.begin(), vec.end())));
+  XCTAssertTrue(santaMsg2.has_file_access());
+  XCTAssertFalse(santaMsg2.file_access().has_rule_id());
 }
 
 @end

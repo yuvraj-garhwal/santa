@@ -1,16 +1,17 @@
 /// Copyright 2015-2022 Google Inc. All rights reserved.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import <EndpointSecurity/EndpointSecurity.h>
 #import <Foundation/Foundation.h>
@@ -23,39 +24,65 @@
 ///
 ///  Store information about executions from decision making for later logging.
 ///
-@interface SNTCachedDecision : NSObject
+@interface SNTCachedDecision : NSObject <NSCopying>
 
 - (instancetype)init;
-- (instancetype)initWithEndpointSecurityFile:(const es_file_t *)esFile;
+- (instancetype)initWithEndpointSecurityFile:(const es_file_t*)esFile;
 - (instancetype)initWithVnode:(SantaVnode)vnode NS_DESIGNATED_INITIALIZER;
+
+/// Creates a new decision seeded with only the identity fields (SHA-256, code
+/// signature, signing IDs, entitlements) from a previously computed decision.
+/// All evaluation-output fields (decision, cacheable, customMsg, etc.) start
+/// at their defaults so that a fresh policy evaluation is not polluted by
+/// stale state from the prior run.
+- (instancetype)initWithCachedIdentity:(SNTCachedDecision*)previous;
 
 @property SantaVnode vnodeId;
 @property SNTEventState decision;
 @property SNTClientMode decisionClientMode;
-@property NSString *decisionExtra;
-@property NSString *sha256;
+@property NSString* decisionExtra;
+@property NSString* sha256;
 
-@property NSString *certSHA256;
-@property NSString *certCommonName;
-@property NSArray<MOLCertificate *> *certChain;
-@property NSString *teamID;
-@property NSString *signingID;
-@property NSString *cdhash;
-@property NSDictionary *entitlements;
+@property NSString* certSHA256;
+@property NSString* certCommonName;
+@property NSArray<MOLCertificate*>* certChain;
+@property NSString* teamID;
+@property NSString* signingID;
+/// CFBundleIdentifier read from the enclosing .app's Info.plist, if any.
+/// Used to construct the BundleID rule lookup key in CreateRuleIDs.
+@property NSString* bundleIdentifier;
+@property NSString* rawSigningID;
+@property NSString* cdhash;
+@property NSDictionary* entitlements;
+@property NSDictionary* rawEntitlements;
 @property BOOL entitlementsFiltered;
+@property BOOL platformBinary;
 @property uint32_t codesigningFlags;
 @property SNTSigningStatus signingStatus;
-@property NSDate *secureSigningTime;
-@property NSDate *signingTime;
+@property NSDate* secureSigningTime;
+@property NSDate* signingTime;
 
-@property NSString *quarantineURL;
+@property NSString* quarantineURL;
 
-@property NSString *customMsg;
-@property NSString *customURL;
+@property NSString* customMsg;
+@property NSString* customURL;
 @property BOOL silentBlock;
+@property BOOL seatbeltRequired;
+
+@property BOOL staticRule;
+
+@property int64_t ruleId;
 
 @property BOOL cacheable;
 @property BOOL holdAndAsk;
 @property BOOL silentTouchID;
+@property NSNumber* touchIDCooldownMinutes;  // nil = no caching (prompt every time)
+
+/// YES if the matching CEL rule returned AUDIT. The execution itself is
+/// allowed (the decision is set to the underlying allow event state, e.g.
+/// SNTEventStateAllowBinary or SNTEventStateAllowCELFallback) but the event
+/// is logged and uploaded with this flag set so audit-only matches can be
+/// distinguished from regular allow decisions on the server.
+@property BOOL auditReturn;
 
 @end

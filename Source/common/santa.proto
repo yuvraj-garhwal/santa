@@ -1,4 +1,4 @@
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -16,7 +16,7 @@ syntax = "proto3";
 
 package santa.pb.v1;
 
-import "Source/santad/ProcessTree/process_tree.proto";
+import "Source/common/processtree/process_tree.proto";
 import "google/protobuf/any.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -316,6 +316,8 @@ message Execution {
     REASON_NOT_RUNNING = 10;
     REASON_SIGNING_ID = 11;
     REASON_CDHASH = 12;
+    REASON_CEL_FALLBACK = 13;
+    REASON_PLATFORM = 14;
   }
   optional Reason reason = 10;
 
@@ -343,6 +345,19 @@ message Execution {
 
   // Entitlement information about the target executbale
   optional EntitlementInfo entitlement_info = 16;
+
+  // Indicates whether the decision was made by a static rule or not
+  optional bool static_rule = 17;
+
+  // The server-assigned rule ID that was used to make the decision
+  optional int64 rule_id = 18;
+
+  // True if the matching rule returned AUDIT from a CEL expression. The
+  // execution was allowed (as if the rule had returned ALLOWLIST), but the
+  // event is logged with this flag set so audit matches can be distinguished
+  // from regular allow decisions. The `decision` and `reason` fields still
+  // report the underlying allow decision (e.g. DECISION_ALLOW / REASON_BINARY).
+  optional bool audit_return = 19;
 }
 
 // Information about a fork event
@@ -375,20 +390,6 @@ message Exit {
     Signaled signaled = 3;
     Signaled stopped = 4;
   }
-}
-
-// Information about an open event
-message Open {
-  // The process that is opening the file
-  optional ProcessInfoLight instigator = 1;
-
-  // The file being opened
-  optional FileInfo target = 2;
-
-  // Bitmask of flags used to open the file
-  // Note: Represents the mask applied by the kernel, not the typical `open(2)`
-  // flags (e.g. FREAD, FWRITE instead of O_RDONLY, O_RDWR, etc...)
-  optional int32 flags = 3;
 }
 
 // Information about a close event
@@ -495,6 +496,10 @@ message Disk {
 
   // Path mounted from
   optional string mount_from = 11;
+
+  // Whether the disk media is encrypted (from DiskArbitration kDADiskDescriptionMediaEncryptedKey).
+  // Absent if the encryption status was not yet determined by the system.
+  optional bool encrypted = 12;
 }
 
 // Information emitted when Santa captures bundle information
@@ -569,6 +574,9 @@ message FileAccess {
   // This can happen, for example, when a single operation violates both Data
   // and Process File Access Authorization rules.
   optional string operation_id = 7;
+
+  // The server-assigned rule ID that triggered the file access event
+  optional int64 rule_id = 8;
 }
 
 // Session identifier for a graphical session
@@ -1168,6 +1176,92 @@ message XProtect {
   }
 }
 
+// Per-process network activity collected during a single monitoring window
+// Note: The SantaMessage fields 'event_time' and 'processed_time' are set
+// to the start and end times of the window within which the NetworkActivity
+// was collected.
+message NetworkActivity {
+  // A single network socket flow observed during the monitoring window
+  message Flow {
+    // Identifier for this flow.
+    // Note: Apple can reuse flow identifiers under certain conditions.
+    // Use `id + hash` as a unique identifier.
+    optional string id = 1;
+
+    // A Santa-computed identifier to help distinguish duplicate flow ids.
+    optional string hash = 2;
+
+    // Remote endpoint address (IPv4 or IPv6 string representation)
+    optional string remote_address = 3;
+    optional uint32 remote_port = 4;
+
+    // Local endpoint address (IPv4 or IPv6 string representation)
+    optional string local_address = 5;
+    optional uint32 local_port = 6;
+
+    // IP protocol number (e.g. 6 for TCP, 17 for UDP)
+    optional int32 protocol = 7;
+
+    enum SocketFamily {
+      SOCKET_FAMILY_UNKNOWN = 0;
+      SOCKET_FAMILY_INET = 1;
+      SOCKET_FAMILY_INET6 = 2;
+    }
+    optional SocketFamily socket_family = 8;
+
+    enum Direction {
+      DIRECTION_UNKNOWN = 0;
+      DIRECTION_INBOUND = 1;
+      DIRECTION_OUTBOUND = 2;
+    }
+    optional Direction direction = 9;
+
+    // Cumulative byte counts for this flow
+    optional uint64 bytes_inbound = 10;
+    optional uint64 bytes_outbound = 11;
+
+    // When the flow was first observed
+    // Only present if the flow started during this window
+    // If a flow began before Santa began monitoring then this field will never
+    // be set for the flow id
+    optional google.protobuf.Timestamp start_time = 12;
+
+    // When the flow was closed
+    // Only present if the flow closed during this window
+    optional google.protobuf.Timestamp close_time = 13;
+  }
+
+  // Network activity for a single process
+  message Process {
+    // Information about the process performing network activity
+    optional ProcessInfo process = 1;
+
+    // Active flows for this process during the window
+    repeated Flow flows = 2;
+  }
+
+  // All processes with network activity during this window
+  repeated Process processes = 1;
+}
+
+// Information about a process suspend/resume event
+message ProcSuspendResume {
+  // The process initiating the suspend/resume
+  optional ProcessInfoLight instigator = 1;
+
+  // The target process being suspended/resumed
+  optional ProcessInfo target = 2;
+
+  // The type of suspend/resume action
+  enum Type {
+    TYPE_UNKNOWN = 0;
+    TYPE_SUSPEND = 1;
+    TYPE_RESUME = 2;
+    TYPE_SHUTDOWN_SOCKETS = 3;
+  }
+  optional Type type = 3;
+}
+
 // A message encapsulating a single event
 message SantaMessage {
   // Machine ID of the host emitting this log
@@ -1210,6 +1304,8 @@ message SantaMessage {
     LaunchItem launch_item = 31;
     TCCModification tcc_modification = 32;
     XProtect xprotect = 33;
+    NetworkActivity network_activity = 34;
+    ProcSuspendResume proc_suspend_resume = 35;
   }
 }
 

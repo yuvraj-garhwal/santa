@@ -134,7 +134,7 @@ undocumented call with no public API exposed, so it is not generally used.
 #### `Disk`
 
 Emitted whenever a disk is mounted or unmounted. This event can be emitted even
-if [USB/SD Blocking](/features/usb-sd-blocking) is not enabled and can be
+if [Removable Media (e.g. USB device)](/features/removable-media-blocking) is not enabled and can be
 useful to see if users are attaching external storage devices that may need to
 monitored or blocked.
 
@@ -372,9 +372,9 @@ Applies when using the `file` log type.
 Applies when using the `protobuf` or `json` log types.
 
 - `SpoolDirectory`: Base directory for protobuf format (default: `/var/db/santa/spool`)
-- `SpoolDirectoryFileSizeThresholdKB`: Per-file size limit (default: 100KB)
+- `SpoolDirectoryFileSizeThresholdKB`: Per-file size limit (default: 250KB)
 - `SpoolDirectorySizeThresholdMB`: Total spool directory size limit (default: 100MB)
-- `SpoolDirectoryEventMaxFlushTimeSec`: Maximum buffer time before flush (default: 10 sec)
+- `SpoolDirectoryEventMaxFlushTimeSec`: Maximum buffer time before flush (default: 15 sec)
 
 ### File Change Monitoring
 
@@ -386,8 +386,14 @@ Applies when using the `protobuf` or `json` log types.
 ### Additional Options
 
 - `EnableMachineIDDecoration`: Adds machine ID to filelog entries
-- `EntitlementsPrefixFilter`: Entitlement prefixes to exclude from logging
-- `EntitlementsTeamIDFilter`: Team IDs whose entitlements should not be logged
+- `EntitlementsPrefixFilter`: Entitlement prefixes to exclude from execution telemetry.
+  Matching entitlements will be omitted from the logged event, but the execution event
+  itself is still logged. Entitlements are only logged when `EventLogType` is set to
+  `protobuf` or `json`.
+- `EntitlementsTeamIDFilter`: Team IDs whose process entitlements should be excluded from
+  execution telemetry. Matching entitlements will be omitted from the logged event, but the
+  execution event itself is still logged. Entitlements are only logged when `EventLogType`
+  is set to `protobuf` or `json`.
 
 ## Example Configuration
 
@@ -429,4 +435,4 @@ This configuration:
 - Monitors shell script changes in user directories
 - Excludes temporary directory changes
 - Adds machine ID to log entries
-- Filters out private Apple entitlements and platform binary entitlements
+- Omits private Apple entitlements and platform binary entitlements from execution events

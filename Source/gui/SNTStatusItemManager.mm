@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -21,6 +21,7 @@
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTError.h"
 #import "Source/common/SNTKVOManager.h"
+#import "Source/common/SNTLiteDetector.h"
 #import "Source/common/SNTStrengthify.h"
 #import "Source/common/SNTXPCControlInterface.h"
 #import "Source/common/SNTXPCSyncServiceInterface.h"
@@ -28,30 +29,39 @@
 #import "Source/gui/SNTNotificationManager.h"
 
 @interface SNTStatusItemManager ()
-@property SNTAboutWindowController *aboutWindowController;
-@property(strong, nonatomic, readwrite) NSStatusItem *statusItem;
-@property SNTKVOManager *kvoEnableMenuItem;
+@property SNTAboutWindowController* aboutWindowController;
+@property(strong, nonatomic, readwrite) NSStatusItem* statusItem;
+@property SNTKVOManager* kvoEnableMenuItem;
 
 // Sync items
-@property NSMenuItem *syncMenuItem;
+@property NSMenuItem* syncMenuItem;
 
 // Temporary monitor mode items
-@property(atomic, strong) NSTimer *temporaryMonitorModeTimer;
-@property(atomic, strong) NSDate *temporaryMonitorModeExpiration;
-@property NSMenuItem *temporaryMonitorModeMenuItem;
-@property NSMenuItem *temporaryMonitorModeRefreshItem;
+@property(atomic, strong) NSTimer* temporaryMonitorModeTimer;
+@property(atomic, strong) NSDate* temporaryMonitorModeExpiration;
+@property(atomic, strong) NSTimer* iconTintTimer;
+@property NSMenuItem* temporaryMonitorModeMenuItem;
+@property NSMenuItem* temporaryMonitorModeRefreshItem;
 
 // Reset silences item
-@property NSMenuItem *resetSilencesMenuItem;
+@property NSMenuItem* resetSilencesMenuItem;
+
+// Countdown formatter
+@property(nonatomic, strong) NSDateComponentsFormatter* countdownFormatter;
 @end
 
-static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
+static NSString* const kNotificationSilencesKey = @"SilencedNotifications";
 
 @implementation SNTStatusItemManager
 
 - (instancetype)init {
   self = [super init];
   if (self) {
+    self.countdownFormatter = [[NSDateComponentsFormatter alloc] init];
+    self.countdownFormatter.allowedUnits =
+        NSCalendarUnitDay | NSCalendarUnitHour | NSCalendarUnitMinute;
+    self.countdownFormatter.unitsStyle = NSDateComponentsFormatterUnitsStyleAbbreviated;
+
     [self setupStatusBarItem];
 
     // Watch for changes to the EnableMenuItem configuration key
@@ -60,7 +70,7 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
         [[SNTKVOManager alloc] initWithObject:[SNTConfigurator configurator]
                                      selector:@selector(enableMenuItem)
                                          type:[NSNumber class]
-                                     callback:^(NSNumber *oldValue, NSNumber *newValue) {
+                                     callback:^(NSNumber* oldValue, NSNumber* newValue) {
                                        STRONGIFY(self);
                                        // If user has an override, admin config changes don't affect
                                        // the menu item visibility
@@ -90,27 +100,6 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   return self;
 }
 
-- (void)setMenuItemImageWithTintColor:(NSColor *)tintColor {
-  NSImage *original = [NSImage imageNamed:@"MenuItem"];
-  if (!original) return;
-  [original setTemplate:YES];
-  original.size = NSMakeSize(24.0, 16.0);
-
-  if (!tintColor) {
-    self.statusItem.button.image = original;
-    return;
-  }
-
-  NSImage *tinted = [original copy];
-  [tinted lockFocus];
-  [tintColor set];
-  NSRectFillUsingOperation(NSMakeRect(0, 0, tinted.size.width, tinted.size.height),
-                           NSCompositingOperationSourceAtop);
-  [tinted unlockFocus];
-  [tinted setTemplate:NO];
-  self.statusItem.button.image = tinted;
-}
-
 - (void)setupStatusBarItem {
   // Only create status bar item if enabled (considering user override and admin config)
   if (![self effectiveMenuItemEnabled]) {
@@ -129,12 +118,13 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   [self setMenuItemImageWithTintColor:nil];
 
   // Create the menu
-  NSMenu *menu = [[NSMenu alloc] init];
+  NSMenu* menu = [[NSMenu alloc] init];
 
   // Add version string and about menu item
-  NSString *santaVersionString = [NSString
-      stringWithFormat:@"Santa v%@",
-                       [[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"]];
+  NSString* santaVersionString = [NSString
+      stringWithFormat:@"Santa v%@%@",
+                       [[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"],
+                       santa::SNTIsLiteInstall() ? @" (Lite)" : @""];
   [menu addItem:[self menuItemWithTitle:santaVersionString andAction:nil]];
   [menu addItem:[self menuItemWithTitle:@"About Santa" andAction:@selector(aboutMenuItemClicked:)]];
 
@@ -174,16 +164,16 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
 
 - (void)retrieveTMMState {
   // Check whether temporary monitor mode is available and if we're currently in it.
-  MOLXPCConnection *daemonConn = [SNTXPCControlInterface configuredConnection];
+  MOLXPCConnection* daemonConn = [SNTXPCControlInterface configuredConnection];
   [daemonConn resume];
   [[daemonConn synchronousRemoteObjectProxy]
       checkTemporaryMonitorModePolicyAvailable:^(BOOL available) {
         [self setTemporaryMonitorModePolicyAvailable:available];
       }];
   [[daemonConn synchronousRemoteObjectProxy]
-      temporaryMonitorModeSecondsRemaining:^(NSNumber *seconds) {
+      temporaryMonitorModeSecondsRemaining:^(NSNumber* seconds) {
         if (seconds) {
-          NSDate *expiry = [NSDate dateWithTimeIntervalSinceNow:[seconds intValue]];
+          NSDate* expiry = [NSDate dateWithTimeIntervalSinceNow:[seconds intValue]];
           [self enterMonitorModeWithExpiration:expiry];
         }
       }];
@@ -201,7 +191,7 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   }
 }
 
-- (void)updateTitle:(NSString *)title {
+- (void)updateTitle:(NSString*)title {
   self.statusItem.button.title = title ?: @"";
 }
 
@@ -218,11 +208,11 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
 }
 
 - (void)tmmRefreshItemClicked:(id)sender {
-  MOLXPCConnection *daemonConn = [SNTXPCControlInterface configuredConnection];
+  MOLXPCConnection* daemonConn = [SNTXPCControlInterface configuredConnection];
   [daemonConn resume];
   [[daemonConn synchronousRemoteObjectProxy]
       requestTemporaryMonitorModeWithDurationMinutes:0
-                                               reply:^(uint32 minutes, NSError *err) {
+                                               reply:^(uint32 minutes, NSError* err) {
                                                  if (err) {
                                                    // TODO: Handle this properly
                                                    NSLog(@"Failed to refresh TMM");
@@ -232,11 +222,11 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
 }
 
 - (void)tmmMenuItemClicked:(id)sender {
-  MOLXPCConnection *daemonConn = [SNTXPCControlInterface configuredConnection];
+  MOLXPCConnection* daemonConn = [SNTXPCControlInterface configuredConnection];
   [daemonConn resume];
 
   if (self.temporaryMonitorModeExpiration) {
-    [[daemonConn synchronousRemoteObjectProxy] cancelTemporaryMonitorMode:^(NSError *err) {
+    [[daemonConn synchronousRemoteObjectProxy] cancelTemporaryMonitorMode:^(NSError* err) {
       if (err) {
         [self notificationWithIdentifier:@"tmm_cancel_failed_notification"
                                  andBody:err.localizedDescription];
@@ -245,9 +235,12 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   } else {
     [[daemonConn synchronousRemoteObjectProxy]
         requestTemporaryMonitorModeWithDurationMinutes:0
-                                                 reply:^(uint32 minutes, NSError *err) {
+                                                 reply:^(uint32 minutes, NSError* err) {
                                                    if (err) {
-                                                     NSString *failureDescription;
+                                                     [self temporarilyTintIconWithColor:
+                                                               [NSColor
+                                                                   colorNamed:@"SyncFailureColor"]];
+                                                     NSString* failureDescription;
                                                      switch (err.code) {
                                                        case SNTErrorCodeTMMNoPolicy:
                                                          failureDescription = NSLocalizedString(
@@ -303,7 +296,13 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
 }
 
 - (void)resetSilencesMenuItemClicked:(id)sender {
-  NSAlert *alert = [[NSAlert alloc] init];
+  // Check if we have any visible windows (excluding status bar windows).
+  // If not, ensure we stay in accessory mode to avoid a dock icon "blip".
+  if (![self hasVisibleWindows]) {
+    NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+  }
+
+  NSAlert* alert = [[NSAlert alloc] init];
   alert.messageText = NSLocalizedString(@"Reset Silenced Notifications",
                                         @"Title for reset silences confirmation dialog");
   alert.informativeText =
@@ -313,10 +312,33 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   [alert addButtonWithTitle:NSLocalizedString(@"Reset", @"Reset button title")];
   [alert addButtonWithTitle:NSLocalizedString(@"Cancel", @"Cancel button title")];
 
+  // Ensure the alert appears above other app windows (which use NSModalPanelWindowLevel).
+  [alert layout];
+  alert.window.level = NSPopUpMenuWindowLevel;
+
   if ([alert runModal] == NSAlertFirstButtonReturn) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
     [ud removeObjectForKey:kNotificationSilencesKey];
   }
+
+  // Modal alerts don't trigger NSWindowWillCloseNotification, so manually restore
+  // accessory policy after the alert dismisses (if no other windows are visible).
+  // Re-check since windows may have opened/closed while the modal was displayed.
+  if (![self hasVisibleWindows]) {
+    NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+  }
+}
+
+- (BOOL)hasVisibleWindows {
+  __block BOOL hasVisibleWindows = NO;
+  [NSApp enumerateWindowsWithOptions:0
+                          usingBlock:^(NSWindow* _Nonnull window, BOOL* _Nonnull stop) {
+                            if ([window isKindOfClass:NSClassFromString(@"NSStatusBarWindow")]) {
+                              return;
+                            }
+                            *stop = hasVisibleWindows = window.visible;
+                          }];
+  return hasVisibleWindows;
 }
 
 - (void)syncMenuItemClicked:(id)sender {
@@ -325,17 +347,11 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
 
   dispatch_async(dispatch_get_global_queue(0, 0), ^{
     // Connect to sync service and call sync.
-    MOLXPCConnection *ss = [SNTXPCSyncServiceInterface configuredConnection];
+    MOLXPCConnection* ss = [SNTXPCSyncServiceInterface configuredConnection];
     ss.invalidationHandler = ^(void) {
       dispatch_async(dispatch_get_main_queue(), ^{
         self.syncMenuItem.target = self;
-        // Tint the icon red to indicate failure
-        [self setMenuItemImageWithTintColor:[NSColor colorNamed:@"SyncFailureColor"]];
-        [NSTimer scheduledTimerWithTimeInterval:2.0
-                                        repeats:NO
-                                          block:^(NSTimer *_Nonnull timer) {
-                                            [self setMenuItemImageWithTintColor:nil];
-                                          }];
+        [self temporarilyTintIconWithColor:[NSColor colorNamed:@"SyncFailureColor"]];
         [self notificationWithIdentifier:@"sync_result_notification"
                                  andBody:NSLocalizedString(
                                              @"Sync failed",
@@ -351,33 +367,22 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
                           self.syncMenuItem.target = self;
 
                           if (status == SNTSyncStatusTypeSuccess) {
-                            // Tint the icon green to indicate success
-                            [self
-                                setMenuItemImageWithTintColor:[NSColor
-                                                                  colorNamed:@"SyncSuccessColor"]];
+                            [self temporarilyTintIconWithColor:[NSColor
+                                                                   colorNamed:@"SyncSuccessColor"]];
                             [self notificationWithIdentifier:@"sync_result_notification"
                                                      andBody:NSLocalizedString(
                                                                  @"Sync completed successfully",
                                                                  @"Notification message shown when "
                                                                  @"a sync completes successfully")];
                           } else {
-                            // Tint the icon red to indicate failure
-                            [self
-                                setMenuItemImageWithTintColor:[NSColor
-                                                                  colorNamed:@"SyncFailureColor"]];
+                            [self temporarilyTintIconWithColor:[NSColor
+                                                                   colorNamed:@"SyncFailureColor"]];
                             [self notificationWithIdentifier:@"sync_result_notification"
                                                      andBody:NSLocalizedString(
                                                                  @"Sync failed",
                                                                  @"Notification message shown when "
                                                                  @"a sync fails")];
                           }
-
-                          [NSTimer
-                              scheduledTimerWithTimeInterval:2.0
-                                                     repeats:NO
-                                                       block:^(NSTimer *_Nonnull timer) {
-                                                         [self setMenuItemImageWithTintColor:nil];
-                                                       }];
                         });
                         ss.invalidationHandler = nil;
                         [ss invalidate];
@@ -385,7 +390,7 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   });
 }
 
-- (void)enterMonitorModeWithExpiration:(NSDate *)expiration {
+- (void)enterMonitorModeWithExpiration:(NSDate*)expiration {
   self.temporaryMonitorModeExpiration = expiration;
 
   // Invalidate any existing timer
@@ -395,12 +400,16 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   self.temporaryMonitorModeMenuItem.title = @"Leave Temporary Monitor Mode";
   self.temporaryMonitorModeRefreshItem.target = self;
 
-  // Create a timer that fires every second
+  // Create a timer that updates the countdown display. Using a 5 second interval is sufficient
+  // since the displayed units are days/hours/minutes which change infrequently.
   dispatch_async(dispatch_get_main_queue(), ^{
+    __block NSString* previousTitle = nil;
+
+    // Fire immediately to set the initial title, then repeat every 5 seconds.
     self.temporaryMonitorModeTimer = [NSTimer
-        scheduledTimerWithTimeInterval:1.0
+        scheduledTimerWithTimeInterval:5.0
                                repeats:YES
-                                 block:^(NSTimer *timer) {
+                                 block:^(NSTimer* timer) {
                                    if (!self.temporaryMonitorModeExpiration) {
                                      [self leaveMonitorMode];
                                      return;
@@ -415,16 +424,15 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
                                      return;
                                    }
 
-                                   NSDateComponentsFormatter *dcf =
-                                       [[NSDateComponentsFormatter alloc] init];
-                                   dcf.allowedUnits = NSCalendarUnitDay | NSCalendarUnitHour |
-                                                      NSCalendarUnitMinute;
-                                   dcf.unitsStyle = NSDateComponentsFormatterUnitsStyleAbbreviated;
-                                   NSString *title =
-                                       [dcf stringFromDate:[NSDate now]
-                                                    toDate:self.temporaryMonitorModeExpiration];
-                                   [self updateTitle:title];
+                                   NSString* title = [self.countdownFormatter
+                                       stringFromDate:[NSDate now]
+                                               toDate:self.temporaryMonitorModeExpiration];
+                                   if (![title isEqualToString:previousTitle]) {
+                                     previousTitle = title;
+                                     [self updateTitle:title];
+                                   }
                                  }];
+    [self.temporaryMonitorModeTimer fire];
   });
 }
 
@@ -443,27 +451,27 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
   self.temporaryMonitorModeRefreshItem.hidden = !available;
 }
 
-- (NSMenuItem *)menuItemWithTitle:(NSString *)title andAction:(SEL)action {
-  NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+- (NSMenuItem*)menuItemWithTitle:(NSString*)title andAction:(SEL)action {
+  NSMenuItem* i = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
   i.target = self;
   return i;
 }
 
-- (BOOL)validateMenuItem:(NSMenuItem *)menuItem {
+- (BOOL)validateMenuItem:(NSMenuItem*)menuItem {
   if (menuItem == self.resetSilencesMenuItem) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSDictionary *silences = [ud objectForKey:kNotificationSilencesKey];
+    NSUserDefaults* ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary* silences = [ud objectForKey:kNotificationSilencesKey];
     return silences.count > 0;
   }
   return YES;
 }
 
-- (void)notificationWithIdentifier:(NSString *)identifier andBody:(NSString *)body {
-  UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+- (void)notificationWithIdentifier:(NSString*)identifier andBody:(NSString*)body {
+  UNMutableNotificationContent* content = [[UNMutableNotificationContent alloc] init];
   content.title = @"Santa";
   content.body = body;
 
-  UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:identifier
+  UNNotificationRequest* req = [UNNotificationRequest requestWithIdentifier:identifier
                                                                     content:content
                                                                     trigger:nil];
   [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req
@@ -472,24 +480,63 @@ static NSString *const kNotificationSilencesKey = @"SilencedNotifications";
 
 #pragma mark - User Menu Item Override
 
-- (NSNumber *)userMenuItemEnabledOverride {
+- (NSNumber*)userMenuItemEnabledOverride {
   return [[NSUserDefaults standardUserDefaults] objectForKey:kEnableMenuItemUserOverride];
 }
 
 /// Returns YES if the menu item should be enabled, considering user override and admin config.
 - (BOOL)effectiveMenuItemEnabled {
-  NSNumber *userOverride = [self userMenuItemEnabledOverride];
+  NSNumber* userOverride = [self userMenuItemEnabledOverride];
   return userOverride ? [userOverride boolValue] : [SNTConfigurator configurator].enableMenuItem;
 }
 
 /// The override state was changed, re-evaluate whether the menu item should be shown.
-- (void)userMenuItemOverrideChanged:(NSNotification *)notification {
+- (void)userMenuItemOverrideChanged:(NSNotification*)notification {
   BOOL enabled = [self effectiveMenuItemEnabled];
   if (enabled) {
     [self setupStatusBarItem];
   } else {
     [self removeStatusBarItem];
   }
+}
+
+#pragma mark - Icon Tinting
+
+- (void)temporarilyTintIconWithColor:(NSColor*)color {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self.iconTintTimer invalidate];
+    self.iconTintTimer = nil;
+
+    [self setMenuItemImageWithTintColor:color];
+    self.iconTintTimer =
+        [NSTimer scheduledTimerWithTimeInterval:2.0
+                                        repeats:NO
+                                          block:^(NSTimer* _Nonnull timer) {
+                                            [self setMenuItemImageWithTintColor:nil];
+                                            self.iconTintTimer = nil;
+                                          }];
+  });
+}
+
+- (void)setMenuItemImageWithTintColor:(NSColor*)tintColor {
+  NSImage* original = [NSImage imageNamed:@"MenuItem"];
+  if (!original) return;
+  [original setTemplate:YES];
+  original.size = NSMakeSize(24.0, 16.0);
+
+  if (!tintColor) {
+    self.statusItem.button.image = original;
+    return;
+  }
+
+  NSImage* tinted = [original copy];
+  [tinted lockFocus];
+  [tintColor set];
+  NSRectFillUsingOperation(NSMakeRect(0, 0, tinted.size.width, tinted.size.height),
+                           NSCompositingOperationSourceAtop);
+  [tinted unlockFocus];
+  [tinted setTemplate:NO];
+  self.statusItem.button.image = tinted;
 }
 
 @end

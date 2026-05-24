@@ -76,17 +76,6 @@ objc_library(
 )
 
 objc_library(
-    name = "SNTEndpointSecurityEventHandler",
-    hdrs = ["EventProviders/SNTEndpointSecurityEventHandler.h"],
-    deps = [
-        ":EndpointSecurityMessage",
-        ":Metrics",
-        "//Source/common:SNTStoredFileAccessEvent",
-        "//Source/common/faa:WatchItemPolicy",
-    ],
-)
-
-objc_library(
     name = "SNTApplicationCoreMetrics",
     srcs = ["SNTApplicationCoreMetrics.mm"],
     hdrs = ["SNTApplicationCoreMetrics.h"],
@@ -128,11 +117,13 @@ objc_library(
         "//Source/common:MOLCodesignChecker",
         "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
+        "//Source/common:SNTFileInfo",
         "//Source/common:SNTLogging",
         "//Source/common:SNTRule",
         "//Source/common:SantaCache",
         "//Source/common:SantaVnode",
         "//Source/common:SystemResources",
+        "@abseil-cpp//absl/container:flat_hash_set",
     ],
 )
 
@@ -142,7 +133,6 @@ objc_library(
     hdrs = ["SNTCompilerController.h"],
     deps = [
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
         ":SNTDatabaseController",
         ":SNTDecisionCache",
         ":SNTRuleTable",
@@ -151,6 +141,8 @@ objc_library(
         "//Source/common:SNTFileInfo",
         "//Source/common:SNTLogging",
         "//Source/common:SNTRule",
+        "//Source/common:String",
+        "//Source/common/es:EndpointSecurityMessage",
     ],
 )
 
@@ -212,6 +204,30 @@ santa_unit_test(
 )
 
 objc_library(
+    name = "SNTNetworkExtensionQueue",
+    srcs = ["SNTNetworkExtensionQueue.mm"],
+    hdrs = ["SNTNetworkExtensionQueue.h"],
+    deps = [
+        ":EndpointSecurityLogger",
+        ":SNTNotificationQueue",
+        ":SNTSyncdQueue",
+        "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTCommonEnums",
+        "//Source/common:SNTConfigurator",
+        "//Source/common:SNTError",
+        "//Source/common:SNTFileInfo",
+        "//Source/common:SNTKVOManager",
+        "//Source/common:SNTLogging",
+        "//Source/common:SNTStrengthify",
+        "//Source/common:SNTXPCNotifierInterface",
+        "//Source/common/ne:SNTNetworkExtensionSettings",
+        "//Source/common/ne:SNTSyncNetworkExtensionSettings",
+        "//Source/common/ne:SNTXPCNetworkExtensionInterface",
+        "@santanetd//src/santanetd:SNDProcessFlows",
+    ],
+)
+
+objc_library(
     name = "SNTPolicyProcessor",
     srcs = ["SNTPolicyProcessor.mm"],
     hdrs = ["SNTPolicyProcessor.h"],
@@ -219,21 +235,25 @@ objc_library(
         ":EntitlementsFilter",
         ":SNTRuleTable",
         "//Source/common:CertificateHelpers",
+        "//Source/common:CodeSigningIdentifierUtils",
         "//Source/common:MOLCertificate",
         "//Source/common:MOLCodesignChecker",
         "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTCELFallbackRule",
         "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigState",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTDeepCopy",
         "//Source/common:SNTFileInfo",
+        "//Source/common:SNTKVOManager",
         "//Source/common:SNTLogging",
         "//Source/common:SNTRule",
         "//Source/common:SNTRuleIdentifiers",
         "//Source/common:SigningIDHelpers",
         "//Source/common:String",
         "//Source/common/cel:CEL",
+        "//Source/common/processtree:process_tree",
         "@FMDB",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@northpolesec_protos//cel:v1_cc_proto",
@@ -244,11 +264,17 @@ santa_unit_test(
     name = "SNTPolicyProcessorTest",
     srcs = ["SNTPolicyProcessorTest.mm"],
     deps = [
+        ":EntitlementsFilter",
         ":SNTPolicyProcessor",
+        ":SNTRuleTable",
+        "//Source/common:SNTCELFallbackRule",
         "//Source/common:SNTCachedDecision",
+        "//Source/common:SNTConfigState",
         "//Source/common:SNTConfigurator",
+        "//Source/common:SNTFileInfo",
         "//Source/common:SNTRule",
         "//Source/common:TestUtils",
+        "@OCMock",
     ],
 )
 
@@ -295,6 +321,7 @@ objc_library(
         "EndpointSecurity",
     ],
     deps = [
+        "//Source/common:SNTConfigurator",
         "//Source/common:SNTLogging",
         "//Source/common:String",
     ],
@@ -350,12 +377,28 @@ santa_unit_test(
 )
 
 objc_library(
+    name = "CELActivation",
+    srcs = ["CELActivation.mm"],
+    hdrs = ["CELActivation.h"],
+    deps = [
+        ":SNTPolicyProcessor",
+        "//Source/common:MOLCodesignChecker",
+        "//Source/common:SigningIDHelpers",
+        "//Source/common:String",
+        "//Source/common/cel:CEL",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/processtree:process",
+        "//Source/common/processtree:process_tree",
+    ],
+)
+
+objc_library(
     name = "SNTExecutionController",
     srcs = ["SNTExecutionController.mm"],
     hdrs = ["SNTExecutionController.h"],
     deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityMessage",
+        ":CELActivation",
         ":ProcessControl",
         ":SNTDecisionCache",
         ":SNTEventTable",
@@ -363,8 +406,10 @@ objc_library(
         ":SNTPolicyProcessor",
         ":SNTRuleTable",
         ":SNTSyncdQueue",
+        ":SandboxExpectations",
         ":TTYWriter",
         "//Source/common:BranchPrediction",
+        "//Source/common:CodeSigningIdentifierUtils",
         "//Source/common:MOLCodesignChecker",
         "//Source/common:PrefixTree",
         "//Source/common:SNTBlockMessage",
@@ -380,41 +425,11 @@ objc_library(
         "//Source/common:SantaVnode",
         "//Source/common:String",
         "//Source/common:Unit",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/processtree:process",
+        "//Source/common/processtree:process_tree",
         "@abseil-cpp//absl/synchronization",
-    ],
-)
-
-objc_library(
-    name = "SNTEndpointSecurityClientBase",
-    hdrs = ["EventProviders/SNTEndpointSecurityClientBase.h"],
-    deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityClient",
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityMessage",
-        ":Metrics",
-        "//Source/common/faa:WatchItemPolicy",
-    ],
-)
-
-objc_library(
-    name = "SNTEndpointSecurityClient",
-    srcs = ["EventProviders/SNTEndpointSecurityClient.mm"],
-    hdrs = ["EventProviders/SNTEndpointSecurityClient.h"],
-    deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityClient",
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityMessage",
-        ":Metrics",
-        ":SNTEndpointSecurityClientBase",
-        "//Source/common:AuditUtilities",
-        "//Source/common:BranchPrediction",
-        "//Source/common:SNTCommonEnums",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SNTLogging",
-        "//Source/common:SystemResources",
-        "//Source/common/faa:WatchItemPolicy",
     ],
 )
 
@@ -423,12 +438,12 @@ objc_library(
     srcs = ["EventProviders/SNTEndpointSecurityTreeAwareClient.mm"],
     hdrs = ["EventProviders/SNTEndpointSecurityTreeAwareClient.h"],
     deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityMessage",
-        ":Metrics",
-        ":SNTEndpointSecurityClient",
-        "//Source/santad/ProcessTree:SNTEndpointSecurityAdapter",
-        "//Source/santad/ProcessTree:process_tree",
+        "//Source/common/es:ESMetricsObserver",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityClient",
+        "//Source/common/processtree:SNTEndpointSecurityAdapter",
+        "//Source/common/processtree:process_tree",
     ],
 )
 
@@ -439,11 +454,11 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
-        ":EndpointSecurityMessage",
         ":Metrics",
-        ":MockEndpointSecurityAPI",
         ":SNTEndpointSecurityTreeAwareClient",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -455,14 +470,8 @@ objc_library(
     hdrs = ["EventProviders/SNTEndpointSecurityRecorder.h"],
     deps = [
         ":AuthResultCache",
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityEnricher",
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
-        ":Metrics",
         ":SNTCompilerController",
-        ":SNTEndpointSecurityEventHandler",
         ":SNTEndpointSecurityTreeAwareClient",
         "//Source/common:Platform",
         "//Source/common:PrefixTree",
@@ -471,7 +480,13 @@ objc_library(
         "//Source/common:String",
         "//Source/common:TelemetryEventMap",
         "//Source/common:Unit",
-        "//Source/santad/ProcessTree:process_tree",
+        "//Source/common/es:ESMetricsObserver",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityEnricher",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityEventHandler",
+        "//Source/common/processtree:process_tree",
     ],
 )
 
@@ -480,14 +495,19 @@ objc_library(
     srcs = ["EventProviders/SNTEndpointSecurityTamperResistance.mm"],
     hdrs = ["EventProviders/SNTEndpointSecurityTamperResistance.h"],
     deps = [
-        ":EndpointSecurityAPI",
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
-        ":Metrics",
-        ":SNTEndpointSecurityClient",
-        ":SNTEndpointSecurityEventHandler",
+        "//Source/common:SNTConfigurator",
         "//Source/common:SNTLogging",
+        "//Source/common:SigningIDHelpers",
+        "//Source/common:String",
+        "//Source/common/es:ESMetricsObserver",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityClient",
+        "//Source/common/es:SNTEndpointSecurityEventHandler",
         "//Source/common/faa:WatchItemPolicy",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/synchronization",
     ],
 )
 
@@ -497,19 +517,20 @@ objc_library(
     hdrs = ["EventProviders/SNTEndpointSecurityAuthorizer.h"],
     deps = [
         ":AuthResultCache",
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityEnricher",
-        ":EndpointSecurityMessage",
-        ":Metrics",
         ":SNTCompilerController",
-        ":SNTEndpointSecurityClient",
-        ":SNTEndpointSecurityEventHandler",
         ":SNTExecutionController",
         ":TTYWriter",
         "//Source/common:BranchPrediction",
+        "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTLogging",
+        "//Source/common/es:ESMetricsObserver",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityEnricher",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityClient",
+        "//Source/common/es:SNTEndpointSecurityEventHandler",
     ],
 )
 
@@ -518,27 +539,30 @@ objc_library(
     srcs = ["EventProviders/FAAPolicyProcessor.mm"],
     hdrs = ["EventProviders/FAAPolicyProcessor.h"],
     deps = [
-        ":EndpointSecurityEnricher",
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
         ":EntitlementsFilter",
         ":Metrics",
         ":RateLimiter",
         ":SNTDecisionCache",
-        ":SNTEndpointSecurityEventHandler",
         ":TTYWriter",
         "//Source/common:AuditUtilities",
+        "//Source/common:BranchPrediction",
         "//Source/common:MOLCertificate",
         "//Source/common:MOLCodesignChecker",
         "//Source/common:SNTBlockMessage",
         "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigurator",
+        "//Source/common:SNTFileInfo",
+        "//Source/common:SNTLogging",
         "//Source/common:SNTStoredFileAccessEvent",
         "//Source/common:SantaCache",
         "//Source/common:SantaSetCache",
         "//Source/common:SantaVnode",
         "//Source/common:String",
+        "//Source/common/es:EndpointSecurityEnricher",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityEventHandler",
         "//Source/common/faa:WatchItemPolicy",
     ],
 )
@@ -551,17 +575,17 @@ objc_library(
         "bsm",
     ],
     deps = [
-        ":EndpointSecurityAPI",
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
         ":FAAPolicyProcessor",
-        ":Metrics",
-        ":SNTEndpointSecurityClient",
-        ":SNTEndpointSecurityEventHandler",
         "//Source/common:AuditUtilities",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTMetricSet",
         "//Source/common:SNTStrengthify",
+        "//Source/common/es:ESMetricsObserver",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityClient",
+        "//Source/common/es:SNTEndpointSecurityEventHandler",
         "//Source/common/faa:WatchItemPolicy",
         "//Source/common/faa:WatchItems",
     ],
@@ -572,16 +596,16 @@ objc_library(
     srcs = ["EventProviders/SNTEndpointSecurityProcessFileAccessAuthorizer.mm"],
     hdrs = ["EventProviders/SNTEndpointSecurityProcessFileAccessAuthorizer.h"],
     deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityMessage",
         ":FAAPolicyProcessor",
-        ":Metrics",
-        ":SNTEndpointSecurityClient",
-        ":SNTEndpointSecurityEventHandler",
         "//Source/common:AuditUtilities",
         "//Source/common:SNTLogging",
         "//Source/common:SantaCache",
         "//Source/common:SantaSetCache",
+        "//Source/common/es:ESMetricsObserver",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityClient",
+        "//Source/common/es:SNTEndpointSecurityEventHandler",
         "//Source/common/faa:WatchItemPolicy",
         "//Source/common/faa:WatchItems",
     ],
@@ -591,16 +615,13 @@ objc_library(
     name = "SNTEndpointSecurityDeviceManager",
     srcs = ["EventProviders/SNTEndpointSecurityDeviceManager.mm"],
     hdrs = ["EventProviders/SNTEndpointSecurityDeviceManager.h"],
+    sdk_frameworks = [
+        "DiskArbitration",
+    ],
     deps = [
         ":AuthResultCache",
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityEnricher",
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
         ":EndpointSecuritySerializerUtilities",
-        ":Metrics",
-        ":SNTEndpointSecurityClient",
-        ":SNTEndpointSecurityEventHandler",
         "//Source/common:AuditUtilities",
         "//Source/common:Platform",
         "//Source/common:SNTCommonEnums",
@@ -610,7 +631,14 @@ objc_library(
         "//Source/common:SNTMetricSet",
         "//Source/common:SNTProcessChain",
         "//Source/common:SNTStoredNetworkMountEvent",
+        "//Source/common:SNTStoredUSBMountEvent",
         "//Source/common:String",
+        "//Source/common/es:ESMetricsObserver",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityEnricher",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:SNTEndpointSecurityClient",
+        "//Source/common/es:SNTEndpointSecurityEventHandler",
     ],
 )
 
@@ -619,14 +647,15 @@ objc_library(
     srcs = ["EventProviders/AuthResultCache.mm"],
     hdrs = ["EventProviders/AuthResultCache.h"],
     deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityClient",
-        ":SNTEndpointSecurityClientBase",
+        "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTLogging",
         "//Source/common:SNTMetricSet",
         "//Source/common:SantaCache",
         "//Source/common:SantaVnode",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityClient",
+        "//Source/common/es:SNTEndpointSecurityClientBase",
     ],
 )
 
@@ -643,38 +672,10 @@ objc_library(
 )
 
 objc_library(
-    name = "EndpointSecurityEnricher",
-    srcs = ["EventProviders/EndpointSecurity/Enricher.mm"],
-    hdrs = ["EventProviders/EndpointSecurity/Enricher.h"],
-    deps = [
-        ":EndpointSecurityEnrichedTypes",
-        "//Source/common:Platform",
-        "//Source/common:SNTLogging",
-        "//Source/common:SantaCache",
-        "//Source/common:String",
-        "//Source/santad/ProcessTree:SNTEndpointSecurityAdapter",
-        "//Source/santad/ProcessTree:process_tree",
-    ],
-)
-
-objc_library(
-    name = "EndpointSecurityEnrichedTypes",
-    hdrs = ["EventProviders/EndpointSecurity/EnrichedTypes.h"],
-    deps = [
-        ":EndpointSecurityMessage",
-        "//Source/common:Platform",
-        "//Source/common:TelemetryEventMap",
-        "//Source/santad/ProcessTree:process_tree_cc_proto",
-    ],
-)
-
-objc_library(
     name = "EndpointSecuritySerializer",
     srcs = ["Logs/EndpointSecurity/Serializers/Serializer.mm"],
     hdrs = ["Logs/EndpointSecurity/Serializers/Serializer.h"],
     deps = [
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityMessage",
         ":SNTDecisionCache",
         "//Source/common:AuditUtilities",
         "//Source/common:Platform",
@@ -684,6 +685,9 @@ objc_library(
         "//Source/common:SNTSystemInfo",
         "//Source/common:SNTXxhash",
         "//Source/common:String",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityMessage",
+        "@santanetd//src/santanetd:SNDProcessFlows",
     ],
 )
 
@@ -695,11 +699,11 @@ objc_library(
         "bsm",
     ],
     deps = [
-        ":EndpointSecurityMessage",
         ":SNTDecisionCache",
         "//Source/common:SantaCache",
         "//Source/common:SantaVnode",
         "//Source/common:String",
+        "//Source/common/es:EndpointSecurityMessage",
     ],
 )
 
@@ -722,8 +726,8 @@ objc_library(
         "EndpointSecurity",
     ],
     deps = [
-        ":EndpointSecurityMessage",
         "//Source/common:String",
+        "//Source/common/es:EndpointSecurityMessage",
     ],
 )
 
@@ -731,8 +735,10 @@ objc_library(
     name = "EndpointSecuritySerializerBasicString",
     srcs = ["Logs/EndpointSecurity/Serializers/BasicString.mm"],
     hdrs = ["Logs/EndpointSecurity/Serializers/BasicString.h"],
+    sdk_frameworks = [
+        "DiskArbitration",
+    ],
     deps = [
-        ":EndpointSecurityAPI",
         ":EndpointSecuritySanitizableString",
         ":EndpointSecuritySerializer",
         ":EndpointSecuritySerializerUtilities",
@@ -743,6 +749,8 @@ objc_library(
         "//Source/common:SNTLogging",
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:String",
+        "//Source/common/es:EndpointSecurityAPI",
+        "@santanetd//src/santanetd:SNDNetworkFlowsSerializer",
     ],
 )
 
@@ -750,8 +758,10 @@ objc_library(
     name = "EndpointSecuritySerializerProtobuf",
     srcs = ["Logs/EndpointSecurity/Serializers/Protobuf.mm"],
     hdrs = ["Logs/EndpointSecurity/Serializers/Protobuf.h"],
+    sdk_frameworks = [
+        "DiskArbitration",
+    ],
     deps = [
-        ":EndpointSecurityAPI",
         ":EndpointSecuritySerializer",
         ":EndpointSecuritySerializerUtilities",
         ":SNTDecisionCache",
@@ -764,9 +774,11 @@ objc_library(
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:SNTSystemInfo",
         "//Source/common:String",
-        "//Source/common:santa_cc_proto_library_wrapper",
+        "//Source/common:santa_cc_proto",
+        "//Source/common/es:EndpointSecurityAPI",
         "@abseil-cpp//absl/status",
         "@protobuf//src/google/protobuf/json",
+        "@santanetd//src/santanetd:SNDNetworkFlowsSerializer",
     ],
 )
 
@@ -804,7 +816,7 @@ objc_library(
     deps = [
         ":EndpointSecurityWriter",
         "//Source/common:SNTLogging",
-        "//Source/common:santa_cc_proto_library_wrapper",
+        "//Source/common:santa_cc_proto",
         "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:fsspool",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
@@ -822,13 +834,28 @@ objc_library(
 )
 
 objc_library(
+    name = "SleighLauncher",
+    srcs = ["SleighLauncher.mm"],
+    hdrs = ["SleighLauncher.h"],
+    deps = [
+        "//Source/common:MOLCodesignChecker",
+        "//Source/common:SNTConfigurator",
+        "//Source/common:SNTDropRootPrivs",
+        "//Source/common:SNTExportConfiguration",
+        "//Source/common:SNTLogging",
+        "//Source/common:SNTSystemInfo",
+        "//Source/common:String",
+        "@abseil-cpp//absl/cleanup:cleanup",
+        "@abseil-cpp//absl/status:statusor",
+        "@northpolesec_protos//telemetry:sleighconfig_cc_proto",
+    ],
+)
+
+objc_library(
     name = "EndpointSecurityLogger",
     srcs = ["Logs/EndpointSecurity/Logger.mm"],
     hdrs = ["Logs/EndpointSecurity/Logger.h"],
     deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityMessage",
         ":EndpointSecuritySerializer",
         ":EndpointSecuritySerializerBasicString",
         ":EndpointSecuritySerializerEmpty",
@@ -839,14 +866,18 @@ objc_library(
         ":EndpointSecurityWriterSpool",
         ":EndpointSecurityWriterSyslog",
         ":SNTDecisionCache",
-        ":SNTSyncdQueue",
+        ":SleighLauncher",
         "//Source/common:SNTCommonEnums",
+        "//Source/common:SNTConfigurator",
         "//Source/common:SNTExportConfiguration",
         "//Source/common:SNTLogging",
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:SNTSystemInfo",
         "//Source/common:TelemetryEventMap",
         "//Source/common:Timer",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityMessage",
         "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:SpoolBatchers",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
@@ -854,48 +885,12 @@ objc_library(
 )
 
 objc_library(
-    name = "EndpointSecurityMessage",
-    srcs = [
-        "EventProviders/EndpointSecurity/EndpointSecurityAPI.h",
-        "EventProviders/EndpointSecurity/Message.mm",
-    ],
-    hdrs = ["EventProviders/EndpointSecurity/Message.h"],
-    deps = [
-        ":EndpointSecurityClient",
-        "//Source/common:String",
-        "//Source/common/faa:WatchItemPolicy",
-        "//Source/santad/ProcessTree:process_tree",
-    ],
-)
-
-objc_library(
-    name = "EndpointSecurityClient",
-    hdrs = ["EventProviders/EndpointSecurity/Client.h"],
-)
-
-objc_library(
-    name = "EndpointSecurityAPI",
-    srcs = ["EventProviders/EndpointSecurity/EndpointSecurityAPI.mm"],
-    hdrs = ["EventProviders/EndpointSecurity/EndpointSecurityAPI.h"],
-    sdk_dylibs = [
-        "EndpointSecurity",
-    ],
-    deps = [
-        ":EndpointSecurityClient",
-        ":EndpointSecurityMessage",
-        "//Source/common:Platform",
-        "//Source/common/faa:WatchItemPolicy",
-    ],
-)
-
-objc_library(
     name = "KillingMachine",
     srcs = ["KillingMachine.mm"],
     hdrs = ["KillingMachine.h"],
-    sdk_dylibs = [
-        "bsm",
-    ],
     deps = [
+        "//Source/common:AuditUtilities",
+        "//Source/common:CSOpsHelper",
         "//Source/common:CodeSigningIdentifierUtils",
         "//Source/common:SNTKillCommand",
         "//Source/common:SNTLogging",
@@ -906,6 +901,47 @@ objc_library(
     ],
 )
 
+objc_library(
+    name = "SandboxExpectations",
+    srcs = ["SandboxExpectations.mm"],
+    hdrs = ["SandboxExpectations.h"],
+    deps = [
+        "//Source/common:AuditUtilities",
+        "//Source/common:SNTSandboxExecRequest",
+        "//Source/common:String",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/synchronization",
+    ],
+)
+
+santa_unit_test(
+    name = "SandboxExpectationsTest",
+    srcs = ["SandboxExpectationsTest.mm"],
+    deps = [
+        ":SandboxExpectations",
+        "//Source/common:AuditUtilities",
+        "//Source/common:SNTSandboxExecRequest",
+    ],
+)
+
+santa_unit_test(
+    name = "SNTDaemonControlControllerTest",
+    srcs = ["SNTDaemonControlControllerTest.mm"],
+    deps = [
+        ":SNTDaemonControlController",
+        ":SNTDatabaseController",
+        ":SNTRuleTable",
+        ":SandboxExpectations",
+        "//Source/common:AuditUtilities",
+        "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTError",
+        "//Source/common:SNTRule",
+        "//Source/common:SNTRuleIdentifiers",
+        "//Source/common:SNTSandboxExecRequest",
+        "@OCMock",
+    ],
+)
+
 santa_unit_test(
     name = "KillingMachineTest",
     srcs = [
@@ -913,6 +949,7 @@ santa_unit_test(
     ],
     deps = [
         ":KillingMachine",
+        "//Source/common:CSOpsHelper",
         "//Source/common:CodeSigningIdentifierUtils",
         "//Source/common:SNTKillCommand",
         "//Source/common:SNTLogging",
@@ -933,23 +970,28 @@ objc_library(
         ":KillingMachine",
         ":SNTDatabaseController",
         ":SNTEventTable",
+        ":SNTNetworkExtensionQueue",
         ":SNTNotificationQueue",
         ":SNTRuleTable",
         ":SNTSyncdQueue",
+        ":SandboxExpectations",
         ":TemporaryMonitorMode",
         "//Source/common:MOLCodesignChecker",
         "//Source/common:MOLXPCConnection",
         "//Source/common:Pinning",
+        "//Source/common:SNTCELFallbackRule",
         "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTError",
         "//Source/common:SNTFileAccessRule",
+        "//Source/common:SNTLiteDetector",
         "//Source/common:SNTLogging",
         "//Source/common:SNTMetricSet",
         "//Source/common:SNTModeTransition",
         "//Source/common:SNTRule",
         "//Source/common:SNTRuleIdentifiers",
+        "//Source/common:SNTSandboxExecRequest",
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:SNTStrengthify",
         "//Source/common:SNTTimer",
@@ -958,6 +1000,7 @@ objc_library(
         "//Source/common:SNTXPCSyncServiceInterface",
         "//Source/common/faa:WatchItems",
         "@FMDB",
+        "@santanetd//src/santanetd:SNDProcessFlows",
     ],
 )
 
@@ -966,7 +1009,6 @@ objc_library(
     srcs = ["Metrics.mm"],
     hdrs = ["Metrics.h"],
     deps = [
-        ":EndpointSecurityMessage",
         ":SNTApplicationCoreMetrics",
         "//Source/common:MOLXPCConnection",
         "//Source/common:Platform",
@@ -974,6 +1016,8 @@ objc_library(
         "//Source/common:SNTLogging",
         "//Source/common:SNTMetricSet",
         "//Source/common:SNTXPCMetricServiceInterface",
+        "//Source/common/es:ESMetricsObserver",
+        "@abseil-cpp//absl/container:flat_hash_map",
     ],
 )
 
@@ -984,8 +1028,6 @@ objc_library(
     deps = [
         ":AuthResultCache",
         ":DaemonConfigBundle",
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityEnricher",
         ":EndpointSecurityLogger",
         ":FAAPolicyProcessor",
         ":Metrics",
@@ -1001,11 +1043,14 @@ objc_library(
         ":SNTEndpointSecurityTamperResistance",
         ":SNTEventTable",
         ":SNTExecutionController",
+        ":SNTNetworkExtensionQueue",
         ":SNTNotificationQueue",
         ":SNTRuleTable",
         ":SNTSyncdQueue",
+        ":SandboxExpectations",
         ":TTYWriter",
         "//Source/common:MOLXPCConnection",
+        "//Source/common:PowerMonitor",
         "//Source/common:PrefixTree",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigurator",
@@ -1013,13 +1058,16 @@ objc_library(
         "//Source/common:SNTLogging",
         "//Source/common:SNTStoredFileAccessEvent",
         "//Source/common:SNTStoredNetworkMountEvent",
+        "//Source/common:SNTStoredUSBMountEvent",
         "//Source/common:SNTXPCNotifierInterface",
         "//Source/common:SNTXPCSyncServiceInterface",
         "//Source/common:TelemetryEventMap",
         "//Source/common:Unit",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityEnricher",
         "//Source/common/faa:WatchItemPolicy",
         "//Source/common/faa:WatchItems",
-        "//Source/santad/ProcessTree:process_tree",
+        "//Source/common/processtree:process_tree",
     ],
 )
 
@@ -1029,8 +1077,6 @@ objc_library(
     hdrs = ["SantadDeps.h"],
     deps = [
         ":AuthResultCache",
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityEnricher",
         ":EndpointSecurityLogger",
         ":EntitlementsFilter",
         ":Metrics",
@@ -1040,9 +1086,12 @@ objc_library(
         ":SNTDecisionCache",
         ":SNTEventTable",
         ":SNTExecutionController",
+        ":SNTNetworkExtensionQueue",
         ":SNTNotificationQueue",
         ":SNTRuleTable",
         ":SNTSyncdQueue",
+        ":SandboxExpectations",
+        ":SleighLauncher",
         ":TTYWriter",
         "//Source/common:MOLXPCConnection",
         "//Source/common:PrefixTree",
@@ -1056,9 +1105,11 @@ objc_library(
         "//Source/common:SNTXPCUnprivilegedControlInterface",
         "//Source/common:TelemetryEventMap",
         "//Source/common:Unit",
+        "//Source/common/es:EndpointSecurityAPI",
+        "//Source/common/es:EndpointSecurityEnricher",
         "//Source/common/faa:WatchItems",
-        "//Source/santad/ProcessTree:process_tree",
-        "//Source/santad/ProcessTree/annotations:originator",
+        "//Source/common/processtree:process_tree",
+        "//Source/common/processtree/annotations:originator",
     ],
 )
 
@@ -1109,7 +1160,7 @@ macos_bundle(
     minimum_os_version = SANTA_MINIMUM_OS_VERSION,
     provisioning_profile = select({
         "//:adhoc_build": None,
-        "//conditions:default": "//profiles:daemon_dev",
+        "//conditions:default": "@profiles//:daemon_dev",
     }),
     resources = [
         "//:Conf/com.northpolesec.santa.bundleservice.plist",
@@ -1128,33 +1179,6 @@ macos_bundle(
 #
 
 objc_library(
-    name = "MockEndpointSecurityAPI",
-    testonly = 1,
-    hdrs = ["EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"],
-    sdk_dylibs = [
-        "EndpointSecurity",
-    ],
-    deps = [
-        ":EndpointSecurityAPI",
-        ":EndpointSecurityClient",
-        ":EndpointSecurityMessage",
-        "//Source/common/faa:WatchItemPolicy",
-        "@googletest//:gtest",
-    ],
-)
-
-objc_library(
-    name = "MockEnricher",
-    testonly = 1,
-    hdrs = ["EventProviders/EndpointSecurity/MockEnricher.h"],
-    deps = [
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityEnricher",
-        "@googletest//:gtest",
-    ],
-)
-
-objc_library(
     name = "MockFAAPolicyProcessor",
     testonly = 1,
     hdrs = ["EventProviders/MockFAAPolicyProcessor.h"],
@@ -1162,12 +1186,12 @@ objc_library(
         "EndpointSecurity",
     ],
     deps = [
-        ":EndpointSecurityEnricher",
         ":EndpointSecurityLogger",
         ":Metrics",
         ":SNTDecisionCache",
         ":TTYWriter",
         "//Source/common:SNTCachedDecision",
+        "//Source/common/es:EndpointSecurityEnricher",
         "//Source/common/faa:WatchItemPolicy",
         "@googletest//:gtest",
     ],
@@ -1178,10 +1202,10 @@ objc_library(
     testonly = 1,
     hdrs = ["Logs/EndpointSecurity/MockLogger.h"],
     deps = [
-        ":EndpointSecurityEnrichedTypes",
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
         "//Source/common:TelemetryEventMap",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityMessage",
         "@googletest//:gtest",
     ],
 )
@@ -1252,28 +1276,25 @@ santa_unit_test(
         "bsm",
         "EndpointSecurity",
     ],
-    sdk_frameworks = [
-        "DiskArbitration",
-    ],
     structured_resources = [
         "//Source/santad/testdata:binaryrules_testdata",
     ],
     tags = ["exclusive"],
     deps = [
-        ":EndpointSecurityMessage",
         ":Metrics",
-        ":MockEndpointSecurityAPI",
         ":ProcessControl",
         ":SNTDatabaseController",
         ":SNTDecisionCache",
         ":SNTEndpointSecurityAuthorizer",
-        ":SNTEndpointSecurityClient",
         ":SantadDeps",
         "//Source/common:MOLCertificate",
         "//Source/common:MOLCodesignChecker",
         "//Source/common:SNTCachedDecision",
         "//Source/common:SNTConfigurator",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
+        "//Source/common/es:SNTEndpointSecurityClient",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1312,10 +1333,10 @@ santa_unit_test(
     name = "EndpointSecuritySerializerUtilitiesTest",
     srcs = ["Logs/EndpointSecurity/Serializers/UtilitiesTest.mm"],
     deps = [
-        ":EndpointSecurityMessage",
         ":EndpointSecuritySerializerUtilities",
-        ":MockEndpointSecurityAPI",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1329,12 +1350,8 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityEnricher",
-        ":EndpointSecurityMessage",
         ":EndpointSecuritySerializer",
         ":EndpointSecuritySerializerBasicString",
-        ":MockEndpointSecurityAPI",
         ":SNTDecisionCache",
         "//Source/common:Platform",
         "//Source/common:SNTCachedDecision",
@@ -1342,6 +1359,10 @@ santa_unit_test(
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityEnricher",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1354,12 +1375,8 @@ santa_unit_test(
         "//Source/santad/testdata:protobuf_json_testdata",
     ],
     deps = [
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityEnricher",
-        ":EndpointSecurityMessage",
         ":EndpointSecuritySerializer",
         ":EndpointSecuritySerializerProtobuf",
-        ":MockEndpointSecurityAPI",
         ":SNTDecisionCache",
         "//Source/common:Platform",
         "//Source/common:SNTCachedDecision",
@@ -1367,7 +1384,11 @@ santa_unit_test(
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTStoredExecutionEvent",
         "//Source/common:TestUtils",
-        "//Source/common:santa_cc_proto_library_wrapper",
+        "//Source/common:santa_cc_proto",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityEnricher",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
         "@abseil-cpp//absl/status",
         "@googletest//:gtest",
@@ -1383,11 +1404,12 @@ santa_unit_test(
     ],
     deps = [
         ":AuthResultCache",
-        ":MockEndpointSecurityAPI",
-        ":SNTEndpointSecurityClientBase",
+        "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SantaVnode",
         "//Source/common:TestUtils",
+        "//Source/common/es:MockEndpointSecurityAPI",
+        "//Source/common/es:SNTEndpointSecurityClientBase",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1410,8 +1432,8 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
-        ":EndpointSecurityEnrichedTypes",
         ":EndpointSecuritySerializerEmpty",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
         "@OCMock",
     ],
 )
@@ -1447,7 +1469,6 @@ santa_unit_test(
     ],
     deps = [
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
         ":EndpointSecuritySerializer",
         ":EndpointSecuritySerializerBasicString",
         ":EndpointSecuritySerializerEmpty",
@@ -1457,53 +1478,14 @@ santa_unit_test(
         ":EndpointSecurityWriterNull",
         ":EndpointSecurityWriterSpool",
         ":EndpointSecurityWriterSyslog",
-        ":MockEndpointSecurityAPI",
-        ":SNTSyncdQueue",
+        ":SleighLauncher",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTExportConfiguration",
         "//Source/common:TelemetryEventMap",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:SpoolBatchers",
-        "@OCMock",
-        "@googletest//:gtest",
-    ],
-)
-
-santa_unit_test(
-    name = "EndpointSecurityClientTest",
-    srcs = ["EventProviders/EndpointSecurity/ClientTest.mm"],
-    deps = [
-        ":EndpointSecurityClient",
-        "@OCMock",
-    ],
-)
-
-santa_unit_test(
-    name = "EndpointSecurityEnricherTest",
-    srcs = ["EventProviders/EndpointSecurity/EnricherTest.mm"],
-    sdk_dylibs = [
-        "bsm",
-    ],
-    deps = [
-        ":EndpointSecurityEnricher",
-        "//Source/common:TestUtils",
-        "@OCMock",
-    ],
-)
-
-santa_unit_test(
-    name = "EndpointSecurityMessageTest",
-    srcs = ["EventProviders/EndpointSecurity/MessageTest.mm"],
-    sdk_dylibs = [
-        "bsm",
-        "EndpointSecurity",
-    ],
-    deps = [
-        ":EndpointSecurityMessage",
-        ":MockEndpointSecurityAPI",
-        "//Source/common:AuditUtilities",
-        "//Source/common:TestUtils",
-        "@OCMock",
         "@googletest//:gtest",
     ],
 )
@@ -1512,9 +1494,7 @@ santa_unit_test(
     name = "MetricsTest",
     srcs = ["MetricsTest.mm"],
     deps = [
-        ":EndpointSecurityMessage",
         ":Metrics",
-        ":MockEndpointSecurityAPI",
         "//Source/common:Platform",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTMetricSet",
@@ -1530,40 +1510,17 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
+        ":EntitlementsFilter",
         ":SNTDatabaseController",
         ":SNTDecisionCache",
         ":SNTRuleTable",
         "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
+        "//Source/common:SNTFileInfo",
         "//Source/common:SNTRule",
         "//Source/common:SantaVnode",
         "//Source/common:TestUtils",
         "@OCMock",
-    ],
-)
-
-santa_unit_test(
-    name = "SNTEndpointSecurityClientTest",
-    srcs = ["EventProviders/SNTEndpointSecurityClientTest.mm"],
-    sdk_dylibs = [
-        "bsm",
-        "EndpointSecurity",
-    ],
-    deps = [
-        ":EndpointSecurityClient",
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityMessage",
-        ":Metrics",
-        ":MockEndpointSecurityAPI",
-        ":SNTEndpointSecurityClient",
-        "//Source/common:AuditUtilities",
-        "//Source/common:SNTCommonEnums",
-        "//Source/common:SNTConfigurator",
-        "//Source/common:SystemResources",
-        "//Source/common:TestUtils",
-        "//Source/common/faa:WatchItemPolicy",
-        "@OCMock",
-        "@googletest//:gtest",
     ],
 )
 
@@ -1575,9 +1532,7 @@ santa_unit_test(
         "bsm",
     ],
     deps = [
-        ":EndpointSecurityMessage",
         ":EntitlementsFilter",
-        ":MockEndpointSecurityAPI",
         ":ProcessControl",
         ":SNTDatabaseController",
         ":SNTDecisionCache",
@@ -1585,6 +1540,8 @@ santa_unit_test(
         ":SNTExecutionController",
         ":SNTPolicyProcessor",
         ":SNTRuleTable",
+        ":SandboxExpectations",
+        "//Source/common:AuditUtilities",
         "//Source/common:MOLCertificate",
         "//Source/common:MOLCodesignChecker",
         "//Source/common:SNTCachedDecision",
@@ -1595,6 +1552,8 @@ santa_unit_test(
         "//Source/common:SNTRule",
         "//Source/common:SNTRuleIdentifiers",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
     ],
 )
@@ -1607,16 +1566,17 @@ santa_unit_test(
     ],
     deps = [
         ":AuthResultCache",
-        ":EndpointSecurityClient",
-        ":EndpointSecurityMessage",
         ":Metrics",
-        ":MockEndpointSecurityAPI",
         ":SNTCompilerController",
         ":SNTEndpointSecurityAuthorizer",
         ":SNTExecutionController",
         ":TTYWriter",
+        "//Source/common:SNTCachedDecision",
         "//Source/common:SNTCommonEnums",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityClient",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1629,10 +1589,10 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
-        ":MockEndpointSecurityAPI",
         ":SNTEndpointSecurityDataFileAccessAuthorizer",
         "//Source/common:SNTConfigurator",
         "//Source/common:TestUtils",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1645,11 +1605,11 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
-        ":EndpointSecurityMessage",
-        ":MockEndpointSecurityAPI",
         ":MockFAAPolicyProcessor",
         ":SNTEndpointSecurityProcessFileAccessAuthorizer",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "//Source/common/faa:WatchItemPolicy",
         "@OCMock",
     ],
@@ -1659,15 +1619,16 @@ santa_unit_test(
     name = "FAAPolicyProcessorTest",
     srcs = ["EventProviders/FAAPolicyProcessorTest.mm"],
     deps = [
-        ":EndpointSecurityMessage",
         ":FAAPolicyProcessor",
-        ":MockEndpointSecurityAPI",
         ":MockFAAPolicyProcessor",
         ":SNTDecisionCache",
         "//Source/common:MOLCertificate",
         "//Source/common:MOLCodesignChecker",
         "//Source/common:SNTCachedDecision",
+        "//Source/common:SNTFileInfo",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "//Source/common/faa:WatchItemPolicy",
         "@OCMock",
         "@googletest//:gtest",
@@ -1681,14 +1642,14 @@ santa_unit_test(
         "EndpointSecurity",
     ],
     deps = [
-        ":EndpointSecurityClient",
-        ":EndpointSecurityMessage",
         ":Metrics",
-        ":MockEndpointSecurityAPI",
         ":SNTEndpointSecurityTamperResistance",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTLogging",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityClient",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "//Source/common/faa:WatchItemPolicy",
         "@OCMock",
         "@googletest//:gtest",
@@ -1703,14 +1664,8 @@ santa_unit_test(
     ],
     deps = [
         ":AuthResultCache",
-        ":EndpointSecurityClient",
-        ":EndpointSecurityEnrichedTypes",
-        ":EndpointSecurityEnricher",
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
         ":Metrics",
-        ":MockEndpointSecurityAPI",
-        ":MockEnricher",
         ":MockLogger",
         ":SNTCompilerController",
         ":SNTEndpointSecurityRecorder",
@@ -1720,6 +1675,12 @@ santa_unit_test(
         "//Source/common:TelemetryEventMap",
         "//Source/common:TestUtils",
         "//Source/common:Unit",
+        "//Source/common/es:EndpointSecurityClient",
+        "//Source/common/es:EndpointSecurityEnrichedTypes",
+        "//Source/common/es:EndpointSecurityEnricher",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
+        "//Source/common/es:MockEnricher",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1735,18 +1696,18 @@ santa_unit_test(
     deps = [
         ":AuthResultCache",
         ":DiskArbitrationTestLib",
-        ":EndpointSecurityClient",
-        ":EndpointSecurityMessage",
         ":Metrics",
-        ":MockEndpointSecurityAPI",
-        ":MockEnricher",
-        ":SNTEndpointSecurityClient",
         ":SNTEndpointSecurityDeviceManager",
         "//Source/common:Platform",
         "//Source/common:SNTCommonEnums",
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTDeviceEvent",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityClient",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
+        "//Source/common/es:MockEnricher",
+        "//Source/common/es:SNTEndpointSecurityClient",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1760,13 +1721,13 @@ santa_unit_test(
     ],
     deps = [
         ":EndpointSecurityLogger",
-        ":EndpointSecurityMessage",
-        ":MockEndpointSecurityAPI",
         ":SNTCompilerController",
         ":SNTDecisionCache",
         "//Source/common:SNTCachedDecision",
         "//Source/common:SNTFileInfo",
         "//Source/common:TestUtils",
+        "//Source/common/es:EndpointSecurityMessage",
+        "//Source/common/es:MockEndpointSecurityAPI",
         "@OCMock",
         "@googletest//:gtest",
     ],
@@ -1777,10 +1738,7 @@ test_suite(
     tests = [
         ":AuthResultCacheTest",
         ":DaemonConfigBundleTest",
-        ":EndpointSecurityClientTest",
-        ":EndpointSecurityEnricherTest",
         ":EndpointSecurityLoggerTest",
-        ":EndpointSecurityMessageTest",
         ":EndpointSecuritySanitizableStringTest",
         ":EndpointSecuritySerializerBasicStringTest",
         ":EndpointSecuritySerializerEmptyTest",
@@ -1795,9 +1753,9 @@ test_suite(
         ":RateLimiterTest",
         ":SNTApplicationCoreMetricsTest",
         ":SNTCompilerControllerTest",
+        ":SNTDaemonControlControllerTest",
         ":SNTDecisionCacheTest",
         ":SNTEndpointSecurityAuthorizerTest",
-        ":SNTEndpointSecurityClientTest",
         ":SNTEndpointSecurityDataFileAccessAuthorizerTest",
         ":SNTEndpointSecurityDeviceManagerTest",
         ":SNTEndpointSecurityProcessFileAccessAuthorizerTest",
@@ -1810,11 +1768,17 @@ test_suite(
         ":SNTPolicyProcessorTest",
         ":SNTRuleTableTest",
         ":SNTSyncdQueueTest",
+        ":SandboxExpectationsTest",
         ":SantadTest",
         ":TemporaryMonitorModeTest",
+        "//Source/common/es:EndpointSecurityClientTest",
+        "//Source/common/es:EndpointSecurityEnricherTest",
+        "//Source/common/es:EndpointSecurityMessageTest",
+        "//Source/common/es:SNTEndpointSecurityClientTest",
+        "//Source/common/processtree:process_tree_test",
+        "//Source/common/processtree/annotations:originator_test",
+        "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:StreamBatchersTest",
         "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:fsspool_test",
-        "//Source/santad/ProcessTree:process_tree_test",
-        "//Source/santad/ProcessTree/annotations:originator_test",
     ],
     visibility = ["//:santa_package_group"],
 )

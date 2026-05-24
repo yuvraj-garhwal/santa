@@ -14,8 +14,8 @@
 
 #include "Source/common/ScopedFile.h"
 
-#include <Foundation/Foundation.h>
-#include <XCTest/XCTest.h>
+#import <Foundation/Foundation.h>
+#import <XCTest/XCTest.h>
 #include <errno.h>
 
 #include "Source/common/TestUtils.h"
@@ -40,13 +40,13 @@
 }
 
 - (void)testCreateTemporary {
-  NSString *prefix = @"foo/bar";
-  NSString *uuid = [[NSUUID UUID] UUIDString];
+  NSString* prefix = @"foo/bar";
+  NSString* uuid = [[NSUUID UUID] UUIDString];
 
-  NSString *fullPath =
+  NSString* fullPath =
       [NSString stringWithFormat:@"%@/%@/%@", NSTemporaryDirectory(), prefix, uuid];
 
-  NSFileManager *fileMgr = [NSFileManager defaultManager];
+  NSFileManager* fileMgr = [NSFileManager defaultManager];
 
   // The shouldn't exist before creating the temporary file
   XCTAssertFalse([fileMgr fileExistsAtPath:fullPath]);
@@ -58,15 +58,38 @@
   XCTAssertFalse([fileMgr fileExistsAtPath:fullPath]);
 
   // Ensure we can read/write the file
-  NSFileHandle *writer = file->Writer();
-  NSData *writeContents = [@"foo" dataUsingEncoding:NSUTF8StringEncoding];
+  NSFileHandle* writer = file->Writer();
+  NSData* writeContents = [@"foo" dataUsingEncoding:NSUTF8StringEncoding];
   XCTAssertTrue([writer writeData:writeContents error:nil]);
   [writer seekToFileOffset:0];
 
-  NSFileHandle *reader = file->Reader();
-  NSData *readContents = [reader readDataToEndOfFileAndReturnError:nil];
+  NSFileHandle* reader = file->Reader();
+  NSData* readContents = [reader readDataToEndOfFileAndReturnError:nil];
 
   XCTAssertEqualObjects(readContents, writeContents);
+}
+
+- (void)testMoveAssignmentClosesExistingFD {
+  int originalFD;
+  int movedFD;
+
+  auto file1 = santa::ScopedFile::CreateTemporary();
+  XCTAssertStatusOk(file1);
+  originalFD = file1->UnsafeFD();
+
+  auto file2 = santa::ScopedFile::CreateTemporary();
+  XCTAssertStatusOk(file2);
+  movedFD = file2->UnsafeFD();
+
+  // Move-assign file2 into file1. file1's original FD should be closed.
+  *file1 = std::move(*file2);
+
+  XCTAssertEqual(file1->UnsafeFD(), movedFD);
+  XCTAssertEqual(file2->UnsafeFD(), -1);
+
+  // The original FD should have been closed by the move assignment.
+  XCTAssertLessThan(close(originalFD), 0);
+  XCTAssertEqual(errno, EBADF);
 }
 
 @end

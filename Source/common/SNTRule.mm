@@ -1,17 +1,17 @@
 /// Copyright 2015 Google Inc. All rights reserved.
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import "Source/common/SNTRule.h"
 
@@ -30,33 +30,37 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 @property(readwrite) NSUInteger timestamp;
 @property(readwrite) SNTRuleState state;
 @property(readwrite) SNTRuleType type;
-@property(readwrite) NSString *customMsg;
-@property(readwrite) NSString *customURL;
-@property(readwrite) NSString *comment;
-@property(readwrite) NSString *identifier;
-@property(readwrite) NSString *celExpr;
+@property(readwrite) NSString* customMsg;
+@property(readwrite) NSString* customURL;
+@property(readwrite) NSString* comment;
+@property(readwrite) NSString* identifier;
+@property(readwrite) NSString* celExpr;
+@property(readwrite) NSString* seatbeltPolicy;
+@property(readwrite) int64_t ruleId;
 @end
 
 @implementation SNTRule
 
-- (instancetype)initWithIdentifier:(NSString *)identifier
+- (instancetype)initWithIdentifier:(NSString*)identifier
                              state:(SNTRuleState)state
                               type:(SNTRuleType)type
-                         customMsg:(NSString *)customMsg
-                         customURL:(NSString *)customURL
+                         customMsg:(NSString*)customMsg
+                         customURL:(NSString*)customURL
                          timestamp:(NSUInteger)timestamp
-                           comment:(NSString *)comment
-                           celExpr:(NSString *)celExpr
-                             error:(NSError **)error {
+                           comment:(NSString*)comment
+                           celExpr:(NSString*)celExpr
+                    seatbeltPolicy:(NSString*)seatbeltPolicy
+                            ruleId:(int64_t)ruleId
+                             error:(NSError**)error {
   self = [super init];
   if (self) {
     if (identifier.length == 0) {
       return nil;
     }
 
-    NSCharacterSet *nonHex =
+    NSCharacterSet* nonHex =
         [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
-    NSCharacterSet *nonAlnum = [[NSCharacterSet
+    NSCharacterSet* nonAlnum = [[NSCharacterSet
         characterSetWithCharactersInString:
             @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"] invertedSet];
 
@@ -100,7 +104,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         // their case will be kept as-is. However, platform binaries are expected to
         // have the hardcoded string "platform" as the team ID and the case will be left
         // as is.
-        NSArray *sidComponents = [identifier componentsSeparatedByString:@":"];
+        NSArray* sidComponents = [identifier componentsSeparatedByString:@":"];
         if (!sidComponents || sidComponents.count < 2) {
           [SNTError populateError:error
                          withCode:SNTErrorCodeRuleInvalidIdentifier
@@ -110,7 +114,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         }
 
         // The first component is the TeamID
-        NSString *teamID = sidComponents[0];
+        NSString* teamID = sidComponents[0];
 
         if (![[teamID lowercaseString] isEqualToString:@"platform"]) {
           if (teamID.length != kExpectedTeamIDLength ||
@@ -125,7 +129,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 
         // The rest of the components are the Signing ID since ":" a legal character.
         // Join all but the last element of the components to rebuild the SigningID.
-        NSString *signingID =
+        NSString* signingID =
             [[sidComponents subarrayWithRange:NSMakeRange(1, sidComponents.count - 1)]
                 componentsJoinedByString:@":"];
         if (signingID.length == 0) {
@@ -144,6 +148,50 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         }
 
         identifier = [NSString stringWithFormat:@"%@:%@", teamID, signingID];
+        break;
+      }
+
+      case SNTRuleTypeBundleID: {
+        // BundleID rules are keyed on `<TEAMID>:<CFBundleIdentifier>` (or
+        // `platform:<CFBundleIdentifier>` for Apple platform binaries). Because
+        // CFBundleIdentifier alone is attacker-controlled (anyone can ship a
+        // bundle with a chosen identifier), we require pairing with an
+        // authenticated TeamID prefix at insert time.
+        NSArray* bidComponents = [identifier componentsSeparatedByString:@":"];
+        if (!bidComponents || bidComponents.count < 2) {
+          [SNTError populateError:error
+                         withCode:SNTErrorCodeRuleInvalidIdentifier
+                           format:@"Rule received with invalid identifier for its type %@",
+                                  [self invalidIdentifier:identifier forType:type]];
+          return nil;
+        }
+
+        NSString* teamID = bidComponents[0];
+        BOOL isPlatform = [[teamID lowercaseString] isEqualToString:@"platform"];
+        if (!isPlatform) {
+          if (teamID.length != kExpectedTeamIDLength ||
+              [teamID rangeOfCharacterFromSet:nonAlnum].location != NSNotFound) {
+            [SNTError populateError:error
+                           withCode:SNTErrorCodeRuleInvalidIdentifier
+                             format:@"Rule received with invalid identifier for its type %@",
+                                    [self invalidIdentifier:identifier forType:type]];
+            return nil;
+          }
+        }
+
+        NSString* bundleID =
+            [[bidComponents subarrayWithRange:NSMakeRange(1, bidComponents.count - 1)]
+                componentsJoinedByString:@":"];
+        if (bundleID.length == 0) {
+          [SNTError populateError:error
+                         withCode:SNTErrorCodeRuleInvalidIdentifier
+                           format:@"Rule received with invalid identifier for its type %@",
+                                  [self invalidIdentifier:identifier forType:type]];
+          return nil;
+        }
+
+        teamID = isPlatform ? [teamID lowercaseString] : [teamID uppercaseString];
+        identifier = [NSString stringWithFormat:@"%@:%@", teamID, bundleID];
         break;
       }
 
@@ -173,6 +221,13 @@ static const NSUInteger kExpectedTeamIDLength = 10;
       return nil;
     }
 
+    if (state == SNTRuleStateSeatbelt && seatbeltPolicy.length == 0) {
+      [SNTError populateError:error
+                     withCode:SNTErrorCodeRuleInvalid
+                       format:@"Rule received with seatbelt state but missing seatbelt policy"];
+      return nil;
+    }
+
     _identifier = identifier;
     _state = state;
     _type = type;
@@ -181,16 +236,20 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     _timestamp = timestamp;
     _comment = comment;
     _celExpr = celExpr;
+    _seatbeltPolicy = seatbeltPolicy;
+    _ruleId = ruleId;
   }
   return self;
 }
 
-- (instancetype)initWithIdentifier:(NSString *)identifier
+- (instancetype)initWithIdentifier:(NSString*)identifier
                              state:(SNTRuleState)state
                               type:(SNTRuleType)type
-                         customMsg:(NSString *)customMsg
-                         customURL:(NSString *)customURL
-                           celExpr:(NSString *)celExpr {
+                         customMsg:(NSString*)customMsg
+                         customURL:(NSString*)customURL
+                           celExpr:(NSString*)celExpr
+                    seatbeltPolicy:(NSString*)seatbeltPolicy
+                            ruleId:(int64_t)ruleId {
   self = [self initWithIdentifier:identifier
                             state:state
                              type:type
@@ -199,6 +258,8 @@ static const NSUInteger kExpectedTeamIDLength = 10;
                         timestamp:0
                           comment:nil
                           celExpr:celExpr
+                   seatbeltPolicy:seatbeltPolicy
+                           ruleId:ruleId
                             error:nil];
   // Initialize timestamp to current time if rule is transitive.
   if (self && state == SNTRuleStateAllowTransitive) {
@@ -207,7 +268,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   return self;
 }
 
-- (instancetype)initWithIdentifier:(NSString *)identifier
+- (instancetype)initWithIdentifier:(NSString*)identifier
                              state:(SNTRuleState)state
                               type:(SNTRuleType)type {
   return [self initWithIdentifier:identifier
@@ -218,16 +279,19 @@ static const NSUInteger kExpectedTeamIDLength = 10;
                         timestamp:0
                           comment:nil
                           celExpr:nil
+                   seatbeltPolicy:nil
+                           ruleId:0
                             error:nil];
 }
 
-- (NSString *)invalidIdentifier:(NSString *)identifier forType:(SNTRuleType)type {
-  static NSDictionary<NSNumber *, NSString *> *const typeStr = @{
+- (NSString*)invalidIdentifier:(NSString*)identifier forType:(SNTRuleType)type {
+  static NSDictionary<NSNumber*, NSString*>* const typeStr = @{
     @(SNTRuleTypeCDHash) : kRuleTypeCDHash,
     @(SNTRuleTypeBinary) : kRuleTypeBinary,
     @(SNTRuleTypeSigningID) : kRuleTypeSigningID,
     @(SNTRuleTypeCertificate) : kRuleTypeCertificate,
     @(SNTRuleTypeTeamID) : kRuleTypeTeamID,
+    @(SNTRuleTypeBundleID) : kRuleTypeBundleID,
   };
 
   return [NSString stringWithFormat:@"(rule type: %@, identifier: %@)",
@@ -235,12 +299,12 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 }
 
 // lowercase policy keys and upper case the policy decision.
-- (NSDictionary *)normalizeRuleDictionary:(NSDictionary *)dict {
-  NSMutableDictionary *newDict = [NSMutableDictionary dictionaryWithCapacity:dict.count];
+- (NSDictionary*)normalizeRuleDictionary:(NSDictionary*)dict {
+  NSMutableDictionary* newDict = [NSMutableDictionary dictionaryWithCapacity:dict.count];
   for (id rawKey in dict) {
     if (![rawKey isKindOfClass:[NSString class]]) continue;
-    NSString *key = (NSString *)rawKey;
-    NSString *newKey = [key lowercaseString];
+    NSString* key = (NSString*)rawKey;
+    NSString* newKey = [key lowercaseString];
     if (([newKey isEqualToString:kRulePolicy] || [newKey isEqualToString:kRuleType]) &&
         [dict[key] isKindOfClass:[NSString class]]) {
       newDict[newKey] = [dict[key] uppercaseString];
@@ -252,7 +316,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 }
 
 // Converts rule information from santactl or static rules into a SNTRule.
-- (instancetype)initWithDictionary:(NSDictionary *)rawDict error:(NSError **)error {
+- (instancetype)initWithDictionary:(NSDictionary*)rawDict error:(NSError**)error {
   if (![rawDict isKindOfClass:[NSDictionary class]]) {
     [SNTError populateError:error
                    withCode:SNTErrorCodeInvalidType
@@ -260,9 +324,9 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     return nil;
   }
 
-  NSDictionary *dict = [self normalizeRuleDictionary:rawDict];
+  NSDictionary* dict = [self normalizeRuleDictionary:rawDict];
 
-  NSString *identifier = dict[kRuleIdentifier];
+  NSString* identifier = dict[kRuleIdentifier];
   if (![identifier isKindOfClass:[NSString class]] || !identifier.length) {
     identifier = dict[kRuleSHA256];
   }
@@ -273,7 +337,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     return nil;
   }
 
-  NSString *policyString = dict[kRulePolicy];
+  NSString* policyString = dict[kRulePolicy];
   SNTRuleState state;
   if (![policyString isKindOfClass:[NSString class]]) {
     [SNTError populateError:error
@@ -308,7 +372,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     return nil;
   }
 
-  NSString *ruleTypeString = dict[kRuleType];
+  NSString* ruleTypeString = dict[kRuleType];
   SNTRuleType type;
   if (![ruleTypeString isKindOfClass:[NSString class]]) {
     [SNTError populateError:error
@@ -326,6 +390,8 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     type = SNTRuleTypeSigningID;
   } else if ([ruleTypeString isEqual:kRuleTypeCDHash]) {
     type = SNTRuleTypeCDHash;
+  } else if ([ruleTypeString isEqual:kRuleTypeBundleID]) {
+    type = SNTRuleTypeBundleID;
   } else {
     [SNTError populateError:error
                    withCode:SNTErrorCodeRuleInvalidRuleType
@@ -333,22 +399,22 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     return nil;
   }
 
-  NSString *customMsg = dict[kRuleCustomMsg];
+  NSString* customMsg = dict[kRuleCustomMsg];
   if (![customMsg isKindOfClass:[NSString class]] || customMsg.length == 0) {
     customMsg = nil;
   }
 
-  NSString *customURL = dict[kRuleCustomURL];
+  NSString* customURL = dict[kRuleCustomURL];
   if (![customURL isKindOfClass:[NSString class]] || customURL.length == 0) {
     customURL = nil;
   }
 
-  NSString *comment = dict[kRuleComment];
+  NSString* comment = dict[kRuleComment];
   if (![comment isKindOfClass:[NSString class]] || comment.length == 0) {
     comment = nil;
   }
 
-  NSString *celExpr = dict[kRuleCELExpr];
+  NSString* celExpr = dict[kRuleCELExpr];
   if (![celExpr isKindOfClass:[NSString class]] || celExpr.length == 0) {
     celExpr = nil;
   }
@@ -361,10 +427,12 @@ static const NSUInteger kExpectedTeamIDLength = 10;
                         timestamp:0
                           comment:comment
                           celExpr:celExpr
+                   seatbeltPolicy:nil
+                           ruleId:0
                             error:error];
 }
 
-- (instancetype)initStaticRuleWithDictionary:(NSDictionary *)rawDict error:(NSError **)error {
+- (instancetype)initStaticRuleWithDictionary:(NSDictionary*)rawDict error:(NSError**)error {
   self = [self initWithDictionary:rawDict error:error];
   if (self) {
     _staticRule = YES;
@@ -378,7 +446,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   return YES;
 }
 
-- (void)encodeWithCoder:(NSCoder *)coder {
+- (void)encodeWithCoder:(NSCoder*)coder {
   ENCODE(coder, identifier);
   ENCODE_BOXABLE(coder, state);
   ENCODE_BOXABLE(coder, type);
@@ -387,10 +455,12 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   ENCODE_BOXABLE(coder, timestamp);
   ENCODE(coder, comment);
   ENCODE(coder, celExpr);
+  ENCODE(coder, seatbeltPolicy);
   ENCODE_BOXABLE(coder, staticRule);
+  ENCODE_BOXABLE(coder, ruleId);
 }
 
-- (instancetype)initWithCoder:(NSCoder *)decoder {
+- (instancetype)initWithCoder:(NSCoder*)decoder {
   self = [super init];
   if (self) {
     DECODE(decoder, identifier, NSString);
@@ -401,12 +471,14 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     DECODE_SELECTOR(decoder, timestamp, NSNumber, unsignedIntegerValue);
     DECODE(decoder, comment, NSString);
     DECODE(decoder, celExpr, NSString);
+    DECODE(decoder, seatbeltPolicy, NSString);
     DECODE_SELECTOR(decoder, staticRule, NSNumber, boolValue);
+    DECODE_SELECTOR(decoder, ruleId, NSNumber, longLongValue);
   }
   return self;
 }
 
-- (NSString *)ruleStateToPolicyString:(SNTRuleState)state {
+- (NSString*)ruleStateToPolicyString:(SNTRuleState)state {
   switch (state) {
     case SNTRuleStateAllow: return kRulePolicyAllowlist;
     case SNTRuleStateAllowCompiler: return kRulePolicyAllowlistCompiler;
@@ -417,17 +489,20 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     case SNTRuleStateAllowLocalBinary: return kRulePolicyAllowlistLocalBinary;
     case SNTRuleStateAllowLocalSigningID: return kRulePolicyAllowlistLocalSigningID;
     case SNTRuleStateCEL: return kRulePolicyCEL;
+    case SNTRuleStateSeatbelt: return @"Seatbelt";
     // This should never be hit. But is here for completion.
     default: return @"Unknown";
   }
 }
 
-- (NSString *)ruleTypeToString:(SNTRuleType)ruleType {
+- (NSString*)ruleTypeToString:(SNTRuleType)ruleType {
   switch (ruleType) {
     case SNTRuleTypeBinary: return kRuleTypeBinary;
     case SNTRuleTypeCertificate: return kRuleTypeCertificate;
     case SNTRuleTypeTeamID: return kRuleTypeTeamID;
     case SNTRuleTypeSigningID: return kRuleTypeSigningID;
+    case SNTRuleTypeCDHash: return kRuleTypeCDHash;
+    case SNTRuleTypeBundleID: return kRuleTypeBundleID;
     // This should never be hit. If we have rule types of Unknown then there's a
     // coding error somewhere.
     default: return @"Unknown";
@@ -436,7 +511,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 
 // Returns an NSDictionary representation of the rule. Primarily use for
 // exporting rules.
-- (NSDictionary *)dictionaryRepresentation {
+- (NSDictionary*)dictionaryRepresentation {
   return @{
     kRuleIdentifier : self.identifier,
     kRulePolicy : [self ruleStateToPolicyString:self.state],
@@ -451,9 +526,11 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 - (BOOL)isEqual:(id)other {
   if (other == self) return YES;
   if (![other isKindOfClass:[SNTRule class]]) return NO;
-  SNTRule *o = other;
-  return ([self.identifier isEqual:o.identifier] && self.state == o.state && self.type == o.type &&
-          (self.celExpr == nil || [self.celExpr isEqual:o.celExpr]));
+  SNTRule* o = other;
+  return (
+      [self.identifier isEqual:o.identifier] && self.state == o.state && self.type == o.type &&
+      (self.celExpr == o.celExpr || [self.celExpr isEqual:o.celExpr]) &&
+      (self.seatbeltPolicy == o.seatbeltPolicy || [self.seatbeltPolicy isEqual:o.seatbeltPolicy]));
 }
 
 - (NSUInteger)hash {
@@ -463,18 +540,18 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   result = prime * result + self.state;
   result = prime * result + self.type;
   result = prime * result + [self.celExpr hash];
-  result = prime * result + [self.celExpr hash];
+  result = prime * result + [self.seatbeltPolicy hash];
   return result;
 }
 
-- (NSString *)description {
+- (NSString*)description {
   return [NSString
       stringWithFormat:@"SNTRule: Identifier: %@, State: %ld, Type: %ld, Timestamp: %lu",
                        self.identifier, self.state, self.type, (unsigned long)self.timestamp];
 }
 
-- (NSString *)stringifyWithColor:(BOOL)colorize {
-  NSMutableString *output;
+- (NSString*)stringifyWithColor:(BOOL)colorize {
+  NSMutableString* output;
   // Rule state is saved as eventState for output colorization down below
   SNTEventState eventState = SNTEventStateUnknown;
 
@@ -493,6 +570,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
       break;
     case SNTRuleStateCEL: OS_FALLTHROUGH;
     case SNTRuleStateCELv2: output = [@"CEL" mutableCopy]; break;
+    case SNTRuleStateSeatbelt: output = [@"Seatbelt" mutableCopy]; break;
     case SNTRuleStateRemove: OS_FALLTHROUGH;
     default:
       output = [NSMutableString stringWithFormat:@"Unexpected rule state: %ld", self.state];
@@ -508,6 +586,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     case SNTRuleTypeSigningID: [output appendString:@"SigningID"]; break;
     case SNTRuleTypeCertificate: [output appendString:@"Certificate"]; break;
     case SNTRuleTypeTeamID: [output appendString:@"TeamID"]; break;
+    case SNTRuleTypeBundleID: [output appendString:@"BundleID"]; break;
     default:
       output = [NSMutableString stringWithFormat:@"Unexpected rule type: %ld", self.type];
       break;
@@ -542,7 +621,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   }
 
   if (self.state == SNTRuleStateAllowTransitive) {
-    NSDate *date = [NSDate dateWithTimeIntervalSinceReferenceDate:self.timestamp];
+    NSDate* date = [NSDate dateWithTimeIntervalSinceReferenceDate:self.timestamp];
     [output appendString:[NSString stringWithFormat:@"\nlast access date: %@", [date description]]];
   }
   return output;

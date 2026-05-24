@@ -1,10 +1,10 @@
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,18 +17,18 @@
 @class MOLXPCConnection;
 
 @protocol SNTMessageWindowControllerDelegate
-- (void)windowDidCloseSilenceHash:(NSString *)hash withInterval:(NSTimeInterval)interval;
+- (void)windowDidCloseSilenceHash:(NSString*)hash withInterval:(NSTimeInterval)interval;
 @end
 
 @interface SNTMessageWindowController : NSWindowController <NSWindowDelegate>
 
-+ (NSWindow *)defaultWindow;
++ (NSWindow*)defaultWindow;
 - (IBAction)showWindow:(id)sender;
 - (IBAction)closeWindow:(id)sender;
 
 /// Generate a distinct key for a given displayed event. This key is used for silencing future
 /// notifications.
-- (NSString *)messageHash;
+- (NSString*)messageHash;
 
 ///  Linked to checkbox in UI to prevent future notifications for the given event for a given period
 @property NSTimeInterval silenceFutureNotificationsPeriod;
@@ -37,6 +37,6 @@
 
 // Keep track of the current bundle listener, allowing us to cancel hashing if the window is
 // dismissed.
-@property MOLXPCConnection *bundleListener;
+@property MOLXPCConnection* bundleListener;
 
 @end

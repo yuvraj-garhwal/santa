@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,8 +12,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__COMMON__RINGBUFFER_H
-#define SANTA__COMMON__RINGBUFFER_H
+#ifndef SANTA_COMMON_RINGBUFFER_H
+#define SANTA_COMMON_RINGBUFFER_H
 
 #import <Foundation/Foundation.h>
 
@@ -35,18 +35,18 @@ class RingBuffer {
     }
   }
 
-  RingBuffer(RingBuffer &&other) = default;
-  RingBuffer &operator=(RingBuffer &&rhs) = default;
+  RingBuffer(RingBuffer&& other) = default;
+  RingBuffer& operator=(RingBuffer&& rhs) = default;
 
   // Could be safe to implement these, but not currently needed
-  RingBuffer(const RingBuffer &other) = delete;
-  RingBuffer &operator=(const RingBuffer &other) = delete;
+  RingBuffer(const RingBuffer& other) = delete;
+  RingBuffer& operator=(const RingBuffer& other) = delete;
 
   inline size_t Capacity() const { return capacity_; }
   inline bool Empty() const { return buffer_.size() == 0; };
   inline bool Full() const { return buffer_.size() == capacity_; };
 
-  std::optional<T> Enqueue(const T &val) {
+  std::optional<T> Enqueue(const T& val) {
     std::optional<T> removed_value;
     if (Full()) {
       removed_value = std::move(buffer_.front());
@@ -56,7 +56,7 @@ class RingBuffer {
     return removed_value;
   }
 
-  std::optional<T> Enqueue(T &&val) {
+  std::optional<T> Enqueue(T&& val) {
     std::optional<T> removed_value;
     if (Full()) {
       removed_value = std::move(buffer_.front());
@@ -113,4 +113,4 @@ class RingBuffer {
 
 }  // namespace santa
 
-#endif
+#endif  // SANTA_COMMON_RINGBUFFER_H

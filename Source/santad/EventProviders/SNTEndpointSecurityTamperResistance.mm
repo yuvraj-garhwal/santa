@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -27,12 +27,17 @@
 #include <tuple>
 #include <unordered_set>
 
+#include "absl/container/flat_hash_set.h"
+#include "absl/synchronization/mutex.h"
+
+#import "Source/common/Platform.h"
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTLogging.h"
+#import "Source/common/SigningIDHelpers.h"
 #import "Source/common/String.h"
+#include "Source/common/es/ESMetricsObserver.h"
+#include "Source/common/es/Message.h"
 #include "Source/common/faa/WatchItemPolicy.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/Metrics.h"
 
 using santa::EndpointSecurityAPI;
 using santa::EventDisposition;
@@ -40,6 +45,25 @@ using santa::Logger;
 using santa::Message;
 using santa::SetPairPathAndType;
 using santa::WatchItemPathType;
+
+namespace {
+// Return value from the per-event tamper-policy switch. `denyLog`, when
+// non-nil, is the message that the caller should emit off the ES reader
+// thread. Keeping logging out of the response path avoids stalling the
+// handler past the ES auth deadline when os_log's streaming delivery
+// synchronously waits on diagnosticd / launchd IPC.
+struct TamperAuthResult {
+  es_auth_result_t result = ES_AUTH_RESULT_ALLOW;
+  bool cacheable = true;
+  NSString* denyLog = nil;
+
+  static TamperAuthResult AllowCacheable() { return {}; }
+  static TamperAuthResult AllowNotCacheable() { return {.cacheable = false}; }
+  static TamperAuthResult Deny(NSString* log) {
+    return {.result = ES_AUTH_RESULT_DENY, .cacheable = false, .denyLog = log};
+  }
+};
+}  // namespace
 
 // The ES client process (com.northpolesec.santa.daemon) will be the only process allowed to
 // modify these file paths.
@@ -52,7 +76,22 @@ constexpr std::pair<std::string_view, WatchItemPathType> kProtectedFiles[] = {
     {"/Applications/Santa.app", WatchItemPathType::kPrefix},
     {"/Library/LaunchAgents/com.northpolesec.santa.", WatchItemPathType::kPrefix},
     {"/Library/LaunchDaemons/com.northpolesec.santa.", WatchItemPathType::kPrefix},
+    {"/private/var/db/santa/staging", WatchItemPathType::kPrefix},
 };
+
+#if HAVE_MACOS_15_5
+// Platform-binary signing-IDs that Santa trusts to ask launchd to deliver
+// a signal to santad. Extended at runtime via the `AllowDelegatedSignals`
+// config (any platform binary is trusted when YES).
+static const absl::flat_hash_set<std::string> kTrustedSignalInstigators = {
+    // launchd's own signing-id; covers internal launchd flows that surface
+    // launchd as the instigator (e.g., bootout teardown).
+    "platform:com.apple.xpc.launchd",
+    // /usr/libexec/smd, the Service Management daemon, drives
+    // SMAppService / SMJobBless flows that may signal santad.
+    "platform:com.apple.xpc.smd",
+};
+#endif  // HAVE_MACOS_15_5
 
 void RemoveLegacyLaunchdPlists() {
   constexpr std::string_view legacyPlists[] = {
@@ -67,7 +106,7 @@ void RemoveLegacyLaunchdPlists() {
       "/private/etc/newsyslog.d/com.google.santa.newsyslog.conf",
   };
 
-  for (const auto &plist : legacyPlists) {
+  for (const auto& plist : legacyPlists) {
     // Note: As currently written, all legacy plists will be removed when any of the individual
     // plists are attempted to be loaded. This is a bit overkill in that each plist will be removed
     // 5 times, but not a big deal. If the unlink error is that the file doesn't exist, the log
@@ -78,20 +117,35 @@ void RemoveLegacyLaunchdPlists() {
   }
 }
 
-/// Return a pair of whether or not to allow the exec and whether or not the ES response should be
-/// cached. If the exec is not launchctl, the response can be cached, otherwise the response should
-/// not be cached.
-std::pair<es_auth_result_t, bool> ValidateLaunchctlExec(const Message &esMsg) {
+/// Return a short human-readable name for the event types handled by the unified path-target
+/// tamper switch. Falls back to the numeric enum value when an unexpected type reaches the handler
+/// so future additions to the switch don't silently lose log fidelity.
+static NSString* TamperEventName(es_event_type_t type) {
+  switch (type) {
+    case ES_EVENT_TYPE_AUTH_UNLINK: return @"unlink";
+    case ES_EVENT_TYPE_AUTH_TRUNCATE: return @"truncate";
+    case ES_EVENT_TYPE_AUTH_CREATE: return @"create";
+    case ES_EVENT_TYPE_AUTH_LINK: return @"link";
+    case ES_EVENT_TYPE_AUTH_RENAME: return @"rename";
+    case ES_EVENT_TYPE_AUTH_OPEN: return @"open";
+    default: return [NSString stringWithFormat:@"%d", type];
+  }
+}
+
+/// Return the tamper-policy decision for an AUTH_EXEC event. If the exec is not launchctl, the
+/// response can be cached; otherwise the response should not be cached because per-invocation
+/// argument inspection drives the outcome.
+TamperAuthResult ValidateLaunchctlExec(const Message& esMsg) {
   es_string_token_t exec_path = esMsg->event.exec.target->executable->path;
   if (strncmp(exec_path.data, "/bin/launchctl", exec_path.length) != 0) {
-    return {ES_AUTH_RESULT_ALLOW, true};
+    return TamperAuthResult::AllowCacheable();
   }
 
   // Ensure there are at least 2 arguments after the command
   std::shared_ptr<EndpointSecurityAPI> esApi = esMsg.ESAPI();
   uint32_t argCount = esApi->ExecArgCount(&esMsg->event.exec);
   if (argCount < 2) {
-    return {ES_AUTH_RESULT_ALLOW, false};
+    return TamperAuthResult::AllowNotCacheable();
   }
 
   // Check for some allowed subcommands
@@ -100,168 +154,240 @@ std::pair<es_auth_result_t, bool> ValidateLaunchctlExec(const Message &esMsg) {
       "blame", "help", "hostinfo", "list", "plist", "print", "procinfo",
   };
   if (safe_commands.find(std::string(arg.data, arg.length)) != safe_commands.end()) {
-    return {ES_AUTH_RESULT_ALLOW, false};
+    return TamperAuthResult::AllowNotCacheable();
   }
 
   for (int i = 2; i < argCount; i++) {
     es_string_token_t arg = esApi->ExecArg(&esMsg->event.exec, i);
 
     if (strnstr(arg.data, "com.northpolesec.santa.daemon", arg.length) != NULL) {
-      LOGW(@"Preventing attempt to kill Santa daemon by launchctl");
-      return {ES_AUTH_RESULT_DENY, false};
+      return TamperAuthResult::Deny(@"Preventing attempt to kill Santa daemon by launchctl");
     }
 
     // If legacy plists paths are found, assume a load is being attempted. Block the exec and
-    // delete all of the plists.
+    // delete all of the plists off the ES reader thread.
     if (strnstr(arg.data, "/Library/LaunchDaemons/com.google.santa", arg.length) != NULL ||
         strnstr(arg.data, "/Library/LaunchAgents/com.google.santa.plist", arg.length) != NULL) {
-      LOGW(@"Preventing load of legacy Santa component");
-      RemoveLegacyLaunchdPlists();
-      return {ES_AUTH_RESULT_DENY, false};
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        RemoveLegacyLaunchdPlists();
+      });
+      return TamperAuthResult::Deny(@"Preventing load of legacy Santa component");
     }
   }
 
-  return {ES_AUTH_RESULT_ALLOW, false};
+  return TamperAuthResult::AllowNotCacheable();
 }
+
+@interface SNTEndpointSecurityTamperResistance ()
+@property(atomic) BOOL enabled;
+@end
 
 @implementation SNTEndpointSecurityTamperResistance {
   std::shared_ptr<Logger> _logger;
+  absl::Mutex _antiSuspendMutex;
+  absl::flat_hash_set<std::string> _antiSuspendSigningIDs ABSL_GUARDED_BY(_antiSuspendMutex);
 }
 
 - (instancetype)initWithESAPI:(std::shared_ptr<EndpointSecurityAPI>)esApi
-                      metrics:(std::shared_ptr<santa::Metrics>)metrics
-                       logger:(std::shared_ptr<Logger>)logger {
+                      metrics:(std::shared_ptr<santa::ESMetricsObserver>)metrics
+                       logger:(std::shared_ptr<Logger>)logger
+        antiSuspendSigningIDs:(NSArray<NSString*>*)antiSuspendSigningIDs
+        allowDelegatedSignals:(BOOL)allowDelegatedSignals {
   self = [super initWithESAPI:std::move(esApi)
                       metrics:std::move(metrics)
                     processor:santa::Processor::kTamperResistance];
   if (self) {
     _logger = logger;
+    self.allowDelegatedSignals = allowDelegatedSignals;
+    [self setAntiSuspendSigningIDs:antiSuspendSigningIDs];
 
     [self establishClientOrDie];
   }
   return self;
 }
 
-- (NSString *)description {
+- (void)setAntiSuspendSigningIDs:(NSArray<NSString*>*)antiSuspendSigningIDs {
+  {
+    absl::WriterMutexLock lock(_antiSuspendMutex);
+    _antiSuspendSigningIDs.clear();
+    for (NSString* signingID in antiSuspendSigningIDs) {
+      _antiSuspendSigningIDs.insert(santa::NSStringToUTF8String(signingID));
+    }
+  }
+  [self muteAllProcessesForSuspendResumeIfNeeded];
+}
+
+- (void)muteAllProcessesForSuspendResumeIfNeeded {
+  if (!self.enabled) return;
+
+  {
+    absl::ReaderMutexLock lock(_antiSuspendMutex);
+    if (_antiSuspendSigningIDs.empty()) return;
+  }
+
+  SetPairPathAndType allProcesses = {{"/", WatchItemPathType::kPrefix}};
+  [super muteTargetPaths:allProcesses forEvents:{ES_EVENT_TYPE_AUTH_PROC_SUSPEND_RESUME}];
+}
+
+- (NSString*)description {
   return @"Tamper Resistance";
 }
 
-- (void)handleMessage:(Message &&)esMsg
+- (BOOL)shouldHandleMessage:(const Message&)esMsg {
+  return YES;
+}
+
+- (void)handleMessage:(Message&&)esMsg
     recordEventMetrics:(void (^)(EventDisposition))recordEventMetrics {
-  es_auth_result_t result = ES_AUTH_RESULT_ALLOW;
-  bool cacheable = true;
+  TamperAuthResult r = [self processAuthMessage:esMsg];
+
+  // Emit denial logs off the ES reader thread to prevent a rare deadlock.
+  if (r.denyLog) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      LOGW(@"%@", r.denyLog);
+    });
+  }
+
+  // Do not cache denied operations so that each tamper attempt is logged.
+  [self respondToMessage:esMsg
+          withAuthResult:r.result
+               cacheable:(r.cacheable && r.result == ES_AUTH_RESULT_ALLOW)];
+
+  // For this client, a processed event is one that was found to be violating anti-tamper policy.
+  recordEventMetrics(r.result == ES_AUTH_RESULT_DENY ? EventDisposition::kProcessed
+                                                     : EventDisposition::kDropped);
+}
+
+- (TamperAuthResult)processAuthMessage:(Message)esMsg {
   switch (esMsg->event_type) {
-    case ES_EVENT_TYPE_AUTH_UNLINK: {
-      if ([SNTEndpointSecurityTamperResistance
-              isProtectedPath:esMsg->event.unlink.target->path.data]) {
-        result = ES_AUTH_RESULT_DENY;
-        LOGW(@"Preventing attempt (by PID %d, %@) to delete important Santa files!",
-             audit_token_to_pid(esMsg->process->audit_token),
-             santa::StringTokenToNSString(esMsg->process->executable->path));
-      }
-      break;
-    }
-
-    case ES_EVENT_TYPE_AUTH_RENAME: {
-      if ([SNTEndpointSecurityTamperResistance
-              isProtectedPath:esMsg->event.rename.source->path.data]) {
-        result = ES_AUTH_RESULT_DENY;
-        LOGW(@"Preventing attempt (by PID %d, %@) to rename important Santa files!",
-             audit_token_to_pid(esMsg->process->audit_token),
-             santa::StringTokenToNSString(esMsg->process->executable->path));
-        break;
-      }
-
-      if (esMsg->event.rename.destination_type == ES_DESTINATION_TYPE_EXISTING_FILE) {
-        if ([SNTEndpointSecurityTamperResistance
-                isProtectedPath:esMsg->event.rename.destination.existing_file->path.data]) {
-          result = ES_AUTH_RESULT_DENY;
-          LOGW(@"Preventing attempt (by PID %d, %@) to overwrite important Santa files!",
-               audit_token_to_pid(esMsg->process->audit_token),
-               santa::StringTokenToNSString(esMsg->process->executable->path));
-          break;
+    case ES_EVENT_TYPE_AUTH_UNLINK:
+    case ES_EVENT_TYPE_AUTH_TRUNCATE:
+    case ES_EVENT_TYPE_AUTH_CREATE:
+    case ES_EVENT_TYPE_AUTH_LINK:
+    case ES_EVENT_TYPE_AUTH_RENAME:
+    case ES_EVENT_TYPE_AUTH_OPEN: {
+      for (const auto& target : esMsg.PathTargets()) {
+        if (target.truncated) {
+          return TamperAuthResult::Deny([NSString
+              stringWithFormat:@"Denying %@ event with truncated path target (PID %d, %@)",
+                               TamperEventName(esMsg->event_type),
+                               audit_token_to_pid(esMsg->process->audit_token),
+                               santa::StringTokenToNSString(esMsg->process->executable->path)]);
+        }
+        if ([SNTEndpointSecurityTamperResistance isTamperedPath:target.Path() forMessage:esMsg]) {
+          return TamperAuthResult::Deny(
+              [NSString stringWithFormat:
+                            @"Preventing tamper attempt (%@ by PID %d, %@) on protected path: %.*s",
+                            TamperEventName(esMsg->event_type),
+                            audit_token_to_pid(esMsg->process->audit_token),
+                            santa::StringTokenToNSString(esMsg->process->executable->path),
+                            (int)target.Path().size(), target.Path().data()]);
         }
       }
-
-      break;
-    }
-
-    case ES_EVENT_TYPE_AUTH_OPEN: {
-      if ((esMsg->event.open.fflag & FWRITE) &&
-          [SNTEndpointSecurityTamperResistance isProtectedPath:esMsg->event.open.file->path.data]) {
-        LOGW(@"Preventing attempt (by PID %d, %@) to open important Santa files as writable!",
-             audit_token_to_pid(esMsg->process->audit_token),
-             santa::StringTokenToNSString(esMsg->process->executable->path));
-        result = ES_AUTH_RESULT_DENY;
-        break;
-      }
-      if ([SNTEndpointSecurityTamperResistance
-              isLiteralProtectedPath:esMsg->event.open.file->path.data]) {
-        LOGW(@"Preventing attempt (by PID %d, %@) to open sensitive Santa files as readable!",
-             audit_token_to_pid(esMsg->process->audit_token),
-             santa::StringTokenToNSString(esMsg->process->executable->path));
-        result = ES_AUTH_RESULT_DENY;
-        break;
-      }
-
-      result = ES_AUTH_RESULT_ALLOW;
-      // OPEN events are not currently cacheable because we haven't yet implemented a method to
-      // respond with a subset of allowed flags. This could be changed in the future if desired, but
-      // currently this is not a hot enough path to worry about.
-      cacheable = false;
-      break;
+      // CREATE destinations may not exist yet, so caching an ALLOW by vnode has no effect.
+      // OPEN responses cannot currently convey a subset of allowed flags, so they can't be cached
+      // either without risking later opens of different flag combinations being incorrectly
+      // allowed.
+      return (esMsg->event_type == ES_EVENT_TYPE_AUTH_OPEN ||
+              esMsg->event_type == ES_EVENT_TYPE_AUTH_CREATE)
+                 ? TamperAuthResult::AllowNotCacheable()
+                 : TamperAuthResult::AllowCacheable();
     }
 
     case ES_EVENT_TYPE_AUTH_PROC_SUSPEND_RESUME: {
+      es_process_t* target = esMsg->event.proc_suspend_resume.target;
+
       if ([[SNTConfigurator configurator] enableAntiTamperProcessSuspendResume] &&
-          audit_token_to_pid(esMsg->event.proc_suspend_resume.target->audit_token) == getpid()) {
-        LOGE(@"Preventing attempt to suspend/resume Santa (type: %d. from PID %d, %s)",
-             esMsg->event.proc_suspend_resume.type, audit_token_to_pid(esMsg->process->audit_token),
-             esMsg->process->executable->path.data);
-        result = ES_AUTH_RESULT_DENY;
+          audit_token_to_pid(target->audit_token) == getpid()) {
+        return TamperAuthResult::Deny([NSString
+            stringWithFormat:@"Preventing attempt to suspend/resume Santa (type: %d. from "
+                             @"PID %d, %s)",
+                             esMsg->event.proc_suspend_resume.type,
+                             audit_token_to_pid(esMsg->process->audit_token),
+                             esMsg->process->executable->path.data]);
       }
-      break;
+
+      {
+        absl::ReaderMutexLock lock(_antiSuspendMutex);
+        if (!_antiSuspendSigningIDs.empty()) {
+          NSString* targetSigningID = FormatSigningID(
+              santa::StringTokenToNSString(target->signing_id),
+              santa::StringTokenToNSString(target->team_id), target->is_platform_binary);
+          if (targetSigningID &&
+              _antiSuspendSigningIDs.contains(santa::NSStringToUTF8String(targetSigningID))) {
+            return TamperAuthResult::Deny([NSString
+                stringWithFormat:@"Preventing attempt to suspend/resume %@ (type: %d. from "
+                                 @"PID %d, %s)",
+                                 targetSigningID, esMsg->event.proc_suspend_resume.type,
+                                 audit_token_to_pid(esMsg->process->audit_token),
+                                 esMsg->process->executable->path.data]);
+          }
+        }
+      }
+      return TamperAuthResult::AllowCacheable();
     }
 
     case ES_EVENT_TYPE_AUTH_SIGNAL: {
+      // Signal event type in ES does not support caching.
       if (esMsg->event.signal.sig == 0) {
         // Signal 0 doesn't actually get sent to the process, it is only used to
         // check if the process exists. Because of this, we don't need to block it.
-        break;
+        return TamperAuthResult::AllowNotCacheable();
       }
 
-      // Only block signals sent to us and not from launchd.
       pid_t sourcePid = audit_token_to_pid(esMsg->process->audit_token);
       pid_t targetPid = audit_token_to_pid(esMsg->event.signal.target->audit_token);
-      if (targetPid == getpid() && sourcePid != 1) {
-        LOGW(@"Preventing attempt to signal Santa daemon: signal %d, sending pid: %d, sending "
-             @"process: %@",
-             esMsg->event.signal.sig, sourcePid,
-             santa::StringTokenToNSString(esMsg->process->executable->path));
-        result = ES_AUTH_RESULT_DENY;
+
+      if (targetPid != getpid()) {
+        return TamperAuthResult::AllowNotCacheable();
       }
-      break;
+
+      // Only launchd may deliver signals to santad.
+      if (sourcePid != 1) {
+        return TamperAuthResult::Deny([NSString
+            stringWithFormat:@"Preventing attempt to signal Santa daemon: signal %d, sending "
+                             @"pid: %d, sending process: %@",
+                             esMsg->event.signal.sig, sourcePid,
+                             santa::StringTokenToNSString(esMsg->process->executable->path)]);
+      }
+
+      // When launchd delivers a signal on behalf of another process (msg
+      // version >= 9 with non-NULL instigator), the originator must match
+      // kTrustedSignalInstigators or be a platform binary while
+      // AllowDelegatedSignals is YES.
+#if HAVE_MACOS_15_5
+      if (esMsg->version >= 9) {
+        const es_process_t* instigator = esMsg->event.signal.instigator;
+        if (instigator != NULL) {
+          NSString* signingId = FormatSigningID(
+              santa::StringTokenToNSString(instigator->signing_id),
+              santa::StringTokenToNSString(instigator->team_id), instigator->is_platform_binary);
+          bool isAllowlisted = signingId && kTrustedSignalInstigators.contains(
+                                                santa::NSStringToUTF8String(signingId));
+          bool isPermittedPlatformBinary =
+              self.allowDelegatedSignals && instigator->is_platform_binary;
+          if (!isAllowlisted && !isPermittedPlatformBinary) {
+            return TamperAuthResult::Deny([NSString
+                stringWithFormat:@"Preventing delegated signal to Santa daemon: signal %d, "
+                                 @"instigator pid: %d, instigator process: %@",
+                                 esMsg->event.signal.sig,
+                                 audit_token_to_pid(instigator->audit_token),
+                                 santa::StringTokenToNSString(instigator->executable->path)]);
+          }
+        }
+      }
+#endif  // HAVE_MACOS_15_5
+      return TamperAuthResult::AllowNotCacheable();
     }
 
-    case ES_EVENT_TYPE_AUTH_EXEC: {
-      std::tie(result, cacheable) = ValidateLaunchctlExec(esMsg);
-      break;
-    }
+    case ES_EVENT_TYPE_AUTH_EXEC: return ValidateLaunchctlExec(esMsg);
 
     default:
       // Unexpected event type, this is a programming error
       [NSException raise:@"Invalid event type"
                   format:@"Invalid tamper resistance event type: %d", esMsg->event_type];
+      return TamperAuthResult::AllowCacheable();  // unreachable
   }
-
-  // Do not cache denied operations so that each tamper attempt is logged.
-  [self respondToMessage:esMsg
-          withAuthResult:result
-               cacheable:(cacheable && result == ES_AUTH_RESULT_ALLOW)];
-
-  // For this client, a processed event is one that was found to be violating anti-tamper policy
-  recordEventMetrics(result == ES_AUTH_RESULT_DENY ? EventDisposition::kProcessed
-                                                   : EventDisposition::kDropped);
 }
 
 - (void)enable {
@@ -272,8 +398,15 @@ std::pair<es_auth_result_t, bool> ValidateLaunchctlExec(const Message &esMsg) {
   protectedPaths.insert({"/Library/SystemExtensions", WatchItemPathType::kPrefix});
   protectedPaths.insert({"/bin/launchctl", WatchItemPathType::kLiteral});
 
-  // Begin watching the protected set
+  // Begin watching the protected set for path-based event types.
   [super muteTargetPaths:protectedPaths];
+
+  // With inverted target path muting, only events whose target matches a muted path are delivered.
+  // PROC_SUSPEND_RESUME targets processes, so we mute "/" as a prefix to match all executable
+  // paths, ensuring all suspend/resume events are delivered for signing ID matching. Only do this
+  // if there are non-Santa processes that are being protected too.
+  self.enabled = YES;
+  [self muteAllProcessesForSuspendResumeIfNeeded];
 
   [super subscribeAndClearCache:{
                                     ES_EVENT_TYPE_AUTH_SIGNAL,
@@ -281,6 +414,9 @@ std::pair<es_auth_result_t, bool> ValidateLaunchctlExec(const Message &esMsg) {
                                     ES_EVENT_TYPE_AUTH_UNLINK,
                                     ES_EVENT_TYPE_AUTH_RENAME,
                                     ES_EVENT_TYPE_AUTH_OPEN,
+                                    ES_EVENT_TYPE_AUTH_CREATE,
+                                    ES_EVENT_TYPE_AUTH_TRUNCATE,
+                                    ES_EVENT_TYPE_AUTH_LINK,
                                     ES_EVENT_TYPE_AUTH_PROC_SUSPEND_RESUME,
   }];
 }
@@ -320,6 +456,21 @@ std::pair<es_auth_result_t, bool> ValidateLaunchctlExec(const Message &esMsg) {
     if (pf.second == WatchItemPathType::kLiteral && path == pf.first) return true;
   }
   return false;
+}
+
+// Returns true when `path` in the context of `esMsg` should be denied as a tamper attempt.
+// Encapsulates the per-event-type semantics: OPEN requires the FWRITE flag to deny a
+// prefix-protected path, and separately denies any open of a literal-protected path
+// regardless of flags (the .db / .plist files should not be readable to outside processes).
++ (bool)isTamperedPath:(std::string_view)path forMessage:(const santa::Message&)esMsg {
+  if (esMsg->event_type == ES_EVENT_TYPE_AUTH_OPEN) {
+    if ((esMsg->event.open.fflag & FWRITE) &&
+        [SNTEndpointSecurityTamperResistance isProtectedPath:path]) {
+      return true;
+    }
+    return [SNTEndpointSecurityTamperResistance isLiteralProtectedPath:path];
+  }
+  return [SNTEndpointSecurityTamperResistance isProtectedPath:path];
 }
 
 @end

@@ -5,13 +5,13 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import <Foundation/Foundation.h>
 
@@ -22,6 +22,7 @@
 #import "Source/common/faa/WatchItems.h"
 
 @class SNTRule;
+@class SNTSandboxExecRequest;
 @class SNTStoredExecutionEvent;
 @class MOLXPCConnection;
 
@@ -53,55 +54,62 @@ struct RuleCounts {
 - (void)databaseRuleCounts:(void (^)(struct RuleCounts ruleCounts))reply;
 - (void)databaseEventCount:(void (^)(int64_t count))reply;
 - (void)staticRuleCount:(void (^)(int64_t count))reply;
-- (void)databaseRulesHash:(void (^)(NSString *executionRulesHash,
-                                    NSString *fileAccessRulesHash))reply;
-- (void)databaseRuleForIdentifiers:(SNTRuleIdentifiers *)identifiers
-                             reply:(void (^)(SNTRule *))reply;
+- (void)databaseRulesHash:(void (^)(NSString* executionRulesHash,
+                                    NSString* fileAccessRulesHash))reply;
+- (void)databaseRuleForIdentifiers:(SNTRuleIdentifiers*)identifiers reply:(void (^)(SNTRule*))reply;
+- (void)staticDecisionForFilePath:(NSString*)filePath
+                      identifiers:(SNTRuleIdentifiers*)identifiers
+                            reply:(void (^)(SNTRule* rule, NSString* decision))reply;
 
 ///
 ///  Config ops
 ///
 - (void)isSyncV2Enabled:(void (^)(BOOL))reply;
 - (void)watchdogInfo:(void (^)(uint64_t, uint64_t, double, double))reply;
-- (void)watchItemsState:(void (^)(BOOL, uint64_t, NSString *,
-                                  santa::WatchItems::DataSource dataSource, NSString *,
+- (void)watchItemsState:(void (^)(BOOL, uint64_t, NSString*,
+                                  santa::WatchItems::DataSource dataSource, NSString*,
                                   NSTimeInterval))reply;
 - (void)clientMode:(void (^)(SNTClientMode))reply;
-- (void)fullSyncLastSuccess:(void (^)(NSDate *))reply;
-- (void)ruleSyncLastSuccess:(void (^)(NSDate *))reply;
+- (void)fullSyncLastSuccess:(void (^)(NSDate*))reply;
+- (void)ruleSyncLastSuccess:(void (^)(NSDate*))reply;
 - (void)syncTypeRequired:(void (^)(SNTSyncType))reply;
 - (void)enableBundles:(void (^)(BOOL))reply;
 - (void)enableTransitiveRules:(void (^)(BOOL))reply;
-- (void)blockUSBMount:(void (^)(BOOL))reply;
-- (void)remountUSBMode:(void (^)(NSArray<NSString *> *))reply;
-- (void)blockNetworkMount:(void (^)(NSNumber *))reply;
+- (void)removableMediaAction:(void (^)(SNTRemovableMediaAction))reply;
+- (void)removableMediaRemountFlags:(void (^)(NSArray<NSString*>*))reply;
+- (void)encryptedRemovableMediaAction:(void (^)(SNTRemovableMediaAction))reply;
+- (void)encryptedRemovableMediaRemountFlags:(void (^)(NSArray<NSString*>*))reply;
+- (void)blockNetworkMount:(void (^)(NSNumber*))reply;
+- (void)fullSyncInterval:(void (^)(NSUInteger))reply;
+- (void)pushNotificationsFullSyncInterval:(void (^)(NSUInteger))reply;
 
 ///
 /// FAA Retrieval ops
 ///
-- (void)dataFileAccessRuleForTarget:(NSString *)path reply:(void (^)(NSString *, NSString *))reply;
+- (void)dataFileAccessRuleForTarget:(NSString*)path reply:(void (^)(NSString*, NSString*))reply;
 
 ///
 /// Metrics ops
 ///
-- (void)metrics:(void (^)(NSDictionary *))reply;
+- (void)metrics:(void (^)(NSDictionary*))reply;
+- (void)exportMetrics:(void (^)(BOOL))reply;
 
 ///
 ///  GUI Ops
 ///
-- (void)setNotificationListener:(NSXPCListenerEndpoint *)listener;
+- (void)setNotificationListener:(NSXPCListenerEndpoint*)listener;
 
 ///
 ///  Syncd Ops
 ///
 - (void)pushNotificationStatus:(void (^)(SNTPushNotificationStatus))reply;
-- (void)pushNotificationServerAddress:(void (^)(NSString *))reply;
+- (void)pushNotificationServerAddress:(void (^)(NSString*))reply;
 
 ///
 ///  Bundle Ops
 ///
-- (void)syncBundleEvent:(SNTStoredExecutionEvent *)event
-          relatedEvents:(NSArray<SNTStoredExecutionEvent *> *)events;
+- (void)syncBundleEvent:(SNTStoredExecutionEvent*)event
+          relatedEvents:(NSArray<SNTStoredExecutionEvent*>*)events;
 
 ///
 ///  Telemetry Ops
@@ -111,11 +119,30 @@ struct RuleCounts {
 ///
 /// Temporary Monitor Mode Ops
 ///
-- (void)requestTemporaryMonitorModeWithDurationMinutes:(NSNumber *)requestedDuration
-                                                 reply:(void (^)(uint32_t, NSError *))reply;
-- (void)cancelTemporaryMonitorMode:(void (^)(NSError *))reply;
-- (void)temporaryMonitorModeSecondsRemaining:(void (^)(NSNumber *))reply;
+- (void)requestTemporaryMonitorModeWithDurationMinutes:(NSNumber*)requestedDuration
+                                                 reply:(void (^)(uint32_t, NSError*))reply;
+- (void)cancelTemporaryMonitorMode:(void (^)(NSError*))reply;
+- (void)temporaryMonitorModeSecondsRemaining:(void (^)(NSNumber*))reply;
 - (void)checkTemporaryMonitorModePolicyAvailable:(void (^)(BOOL))reply;
+
+///
+/// Network Extension Ops
+///
+/// Returns whether the network extension should be installed.
+- (void)shouldInstallNetworkExtension:(void (^)(BOOL))reply;
+/// Returns the desired enabled state for the network extension content filter.
+/// Returns NO if no settings have been synced yet.
+- (void)networkExtensionEnabled:(void (^)(BOOL enabled))reply;
+/// Returns bundle version info from the loaded network extension, or nil if not connected.
+- (void)networkExtensionLoadedBundleVersionInfo:(void (^)(NSDictionary* bundleInfo))reply;
+/// Returns whether the network extension is currently loaded and connected.
+- (void)networkExtensionLoaded:(void (^)(BOOL loaded))reply;
+
+///
+/// Sandbox ops
+///
+- (void)prepareSandboxExec:(SNTSandboxExecRequest*)request
+                     reply:(void (^)(NSString* profile, NSError* error))reply;
 
 @end
 
@@ -125,11 +152,11 @@ struct RuleCounts {
 ///  Returns an initialized NSXPCInterface for the SNTUnprivilegedDaemonControlXPC protocol.
 ///  Ensures any methods that accept custom classes as arguments are set-up before returning
 ///
-+ (NSXPCInterface *)controlInterface;
++ (NSXPCInterface*)controlInterface;
 
 ///
 ///  Internal method used to initialize the control interface
 ///
-+ (void)initializeControlInterface:(NSXPCInterface *)r;
++ (void)initializeControlInterface:(NSXPCInterface*)r;
 
 @end

@@ -320,12 +320,57 @@ of the expression can be cached. This is very important to be aware of, as
 overuse of CEL rules that prevent caching can have a negative impact on system
 performance, especially for binaries that are executed frequently.
 
-Some examples of valid CEL expresssions:
+The following fields are available on the `target` object:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `target.signing_id` | `string` | Signing ID of the target binary, prefixed with Team ID or `platform` (e.g. `EQHXZ8M8AV:com.google.Chrome` or `platform:com.apple.curl`) |
+| `target.signing_time` | `timestamp` | Code signing timestamp (developer-provided) |
+| `target.secure_signing_time` | `timestamp` | Secure code signing timestamp (from a timestamp authority) |
+| `target.is_platform_binary` | `bool` | Whether the binary is signed with Apple platform certificates |
+| `target.team_id` | `string` | Team ID from the binary's code signature |
+
+The following additional fields are available in the execution context:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `path` | `string` | File path of the executable |
+| `args` | `list<string>` | Command-line arguments passed to the binary |
+| `envs` | `map<string, string>` | Environment variables available to the process |
+| `euid` | `int` | Effective user ID (0 for root, etc.) |
+| `cwd` | `string` | Current working directory of the process |
+| `ancestors` | `list<Ancestor>` | Ancestor processes, ordered from the immediate parent at index `0` up to `launchd` at the end of the list. Only populated for [Workshop](https://northpole.security/) customers. Requires Santa 2026.2+ |
+
+Each entry in `ancestors` has the following fields:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `path` | `string` | File path of the ancestor's executable |
+| `signing_id` | `string` | Signing ID of the ancestor, prefixed with Team ID or `platform` (e.g. `EQHXZ8M8AV:com.google.Chrome` or `platform:com.apple.bash`) |
+| `team_id` | `string` | Team ID from the ancestor's code signature |
+| `cdhash` | `string` | Code directory hash of the ancestor |
+| `args` | `list<string>` | Command-line arguments the ancestor was launched with. Requires Santa 2026.3+ |
+
+:::note
+
+Fields accessed from `target.*` are **cacheable** — their result is cached so
+subsequent executions are faster. All other fields (`path`, `args`, `envs`,
+`euid`, `cwd`, `ancestors`) are **not cacheable** and may impact performance
+if used in rules for frequently-executed binaries.
+
+:::
+
+Some examples of valid CEL expressions:
 
 ```clike
 // Only allow executing versions of an app signed on or after May 31st 2025.
 // This expression will be cacheable.
 target.signing_time >= timestamp('2025-05-31T00:00:00Z')
+
+// Only allow Chrome from this team, block other apps.
+// Useful when attached to a TEAMID rule to allow a specific app.
+// This expression will be cacheable.
+target.signing_id.contains('com.google.Chrome') ? ALLOWLIST : BLOCKLIST
 
 // Prevent using the --inspect flag.
 // This expression will NOT be cacheable.
@@ -340,7 +385,130 @@ euid != 0
 
 // Disallow execution from inside /Library/LaunchDaemons. Requires Santa 2025.12+
 cwd != '/Library/LaunchDaemons'
+
+// Only allow platform binaries from a specific path.
+// This expression will NOT be cacheable.
+target.is_platform_binary && path.startsWith('/usr/bin/')
+
+// Block executions whose immediate parent is Terminal. Requires Santa 2026.2+
+// ancestors[0] is the immediate parent; the last entry is launchd.
+size(ancestors) > 0 && ancestors[0].path.endsWith('/Terminal') ? BLOCKLIST : ALLOWLIST
 ```
+
+### Rule Dictionary Format
+
+When defining rules in a plist (for StaticRules or import/export), each rule
+is represented as a dictionary with the following keys:
+
+#### Keys
+
+| Key | Type | Required | Description |
+| --- | ---- | -------- | ----------- |
+| `identifier` | String | Yes | The identifier for the rule. The format depends on the `rule_type` (see [Identifier Format](#identifier-format) below). |
+| `policy` | String | Yes | The action to take when the rule matches. See [Supported Policies](#supported-policies). |
+| `rule_type` | String | Yes | The type of rule. See [Rule Types](#rule-types) for values. |
+| `custom_msg` | String | No | A custom message displayed in the block notification when this rule blocks execution. |
+| `custom_url` | String | No | A custom URL the user can visit for more information when blocked. Supports the same placeholders as [`EventDetailURL`](/configuration/keys#EventDetailURL). |
+| `comment` | String | No | A comment or note about the rule (for documentation purposes). |
+| `cel_expr` | String | No | A CEL expression for the rule. **Required** if `policy` is `CEL`. |
+
+:::note
+
+Key names are case-insensitive. Values for `policy` and `rule_type` are also
+case-insensitive.
+
+:::
+
+#### Identifier Format
+
+The format of the `identifier` value depends on the `rule_type`:
+
+| Rule Type | Identifier Format | Example |
+| --------- | ----------------- | ------- |
+| `BINARY` | SHA-256 hash (64 hex characters) | `a1b2c3d4...` (64 chars) |
+| `CERTIFICATE` | SHA-256 hash (64 hex characters) | `a1b2c3d4...` (64 chars) |
+| `TEAMID` | 10-character alphanumeric Team ID | `EQHXZ8M8AV` |
+| `SIGNINGID` | `TeamID:SigningID` format | `EQHXZ8M8AV:com.google.Chrome` |
+| `CDHASH` | Code Directory Hash (40 hex characters) | `ea7c2330699c760b2d6c2c3e703fde01ca54e9b4` |
+
+For `SIGNINGID` rules targeting platform binaries (those shipped with macOS),
+use `platform` as the Team ID prefix (e.g., `platform:com.apple.curl`).
+
+#### Supported Policies
+
+| Value | Description |
+| ----- | ----------- |
+| `ALLOWLIST` | Allow execution |
+| `ALLOWLIST_COMPILER` | Allow execution and enable transitive allowlisting (if configured) |
+| `BLOCKLIST` | Block execution |
+| `SILENT_BLOCKLIST` | Block execution without showing a notification |
+| `CEL` | Evaluate a CEL expression to determine the action |
+
+#### Example Rules
+
+Rules are typically provided either as part of the
+[`StaticRules`](/configuration/keys#StaticRules) configuration key or from a
+sync server. Below are examples of individual rule dictionaries.
+
+**Block a specific binary by SHA-256 hash:**
+
+```xml
+<dict>
+    <key>identifier</key>
+    <string>a1b2c3d4e5f6...</string>
+    <key>rule_type</key>
+    <string>BINARY</string>
+    <key>policy</key>
+    <string>BLOCKLIST</string>
+    <key>custom_msg</key>
+    <string>This application is not permitted by company policy.</string>
+</dict>
+```
+
+**Allow all apps from a specific Team ID:**
+
+```xml
+<dict>
+    <key>identifier</key>
+    <string>EQHXZ8M8AV</string>
+    <key>rule_type</key>
+    <string>TEAMID</string>
+    <key>policy</key>
+    <string>ALLOWLIST</string>
+</dict>
+```
+
+**Allow a specific Signing ID:**
+
+```xml
+<dict>
+    <key>identifier</key>
+    <string>EQHXZ8M8AV:com.google.Chrome</string>
+    <key>rule_type</key>
+    <string>SIGNINGID</string>
+    <key>policy</key>
+    <string>ALLOWLIST</string>
+</dict>
+```
+
+**CEL rule to only allow recently signed versions:**
+
+```xml
+<dict>
+    <key>identifier</key>
+    <string>EQHXZ8M8AV:com.google.Chrome</string>
+    <key>rule_type</key>
+    <string>SIGNINGID</string>
+    <key>policy</key>
+    <string>CEL</string>
+    <key>cel_expr</key>
+    <string>target.signing_time >= timestamp('2025-01-01T00:00:00Z')</string>
+</dict>
+```
+
+When using `StaticRules`, these dictionaries are placed in an array under the
+`StaticRules` key in a configuration profile. When received from a sync server,
+the same structure is used but in JSON format.
 
 ## Rule Layering
 

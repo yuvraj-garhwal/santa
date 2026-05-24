@@ -1,11 +1,11 @@
 /// Copyright 2015-2022 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -14,14 +14,20 @@
 /// limitations under the License.
 
 #import "Source/santad/SNTDaemonControlController.h"
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 
 #import <Foundation/Foundation.h>
+#include <sys/qos.h>
 
 #include <memory>
 
 #import "Source/common/MOLCodesignChecker.h"
 #import "Source/common/MOLXPCConnection.h"
 #include "Source/common/Pinning.h"
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTCachedDecision.h"
 #import "Source/common/SNTCommonEnums.h"
 #import "Source/common/SNTConfigurator.h"
@@ -29,11 +35,13 @@
 #import "Source/common/SNTExportConfiguration.h"
 #import "Source/common/SNTFileAccessRule.h"
 #import "Source/common/SNTKillCommand.h"
+#import "Source/common/SNTLiteDetector.h"
 #import "Source/common/SNTLogging.h"
 #import "Source/common/SNTMetricSet.h"
 #import "Source/common/SNTModeTransition.h"
 #import "Source/common/SNTRule.h"
 #import "Source/common/SNTRuleIdentifiers.h"
+#import "Source/common/SNTSandboxExecRequest.h"
 #import "Source/common/SNTStoredExecutionEvent.h"
 #import "Source/common/SNTStoredTemporaryMonitorModeAuditEvent.h"
 #import "Source/common/SNTStrengthify.h"
@@ -42,15 +50,17 @@
 #import "Source/common/SNTXPCSyncServiceInterface.h"
 #include "Source/common/String.h"
 #include "Source/common/faa/WatchItems.h"
+#import "Source/common/ne/SNTSyncNetworkExtensionSettings.h"
 #import "Source/santad/DataLayer/SNTEventTable.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
 #include "Source/santad/KillingMachine.h"
 #import "Source/santad/SNTDatabaseController.h"
+#import "Source/santad/SNTNetworkExtensionQueue.h"
 #import "Source/santad/SNTNotificationQueue.h"
 #import "Source/santad/SNTSyncdQueue.h"
 #include "Source/santad/TemporaryMonitorMode.h"
+#import "src/santanetd/SNDProcessFlows.h"
 
-using santa::AuthResultCache;
 using santa::FlushCacheMode;
 using santa::FlushCacheReason;
 using santa::Logger;
@@ -64,37 +74,80 @@ double watchdogCPUPeak = 0;
 double watchdogRAMPeak = 0;
 
 @interface SNTDaemonControlController ()
-@property SNTNotificationQueue *notQueue;
-@property SNTSyncdQueue *syncdQueue;
+@property SNTNotificationQueue* notQueue;
+@property SNTSyncdQueue* syncdQueue;
+@property SNTNetworkExtensionQueue* netExtQueue;
+@property dispatch_queue_t generalQ;
 @property dispatch_queue_t commandQ;
+@property dispatch_queue_t netFlowQ;
+
+///
+///  Called when caches should be flushed (rules changed, explicit flush command, etc.).
+///  Flushes both the auth result cache and TouchID approval cache.
+///
+@property(copy) void (^flushCacheBlock)(santa::FlushCacheMode, santa::FlushCacheReason);
+
+///
+///  Called to get cache counts (root cache count, non-root cache count).
+///
+@property(copy) NSArray<NSNumber*>* (^cacheCountsBlock)(void);
+
+///
+///  Called to check the cache for a given vnode ID.
+///
+@property(copy) SNTAction (^checkCacheBlock)(SantaVnode);
+
+@property(copy) void (^metricsExportBlock)(void (^reply)(BOOL));
+
 @end
 
 @implementation SNTDaemonControlController {
-  std::shared_ptr<AuthResultCache> _authResultCache;
   std::shared_ptr<Logger> _logger;
   std::shared_ptr<WatchItems> _watchItems;
   std::shared_ptr<santa::TemporaryMonitorMode> _temporaryMonitorMode;
+  std::shared_ptr<santa::SandboxExpectations> _sandboxExpectations;
 }
 
-- (instancetype)initWithAuthResultCache:(std::shared_ptr<AuthResultCache>)authResultCache
-                      notificationQueue:(SNTNotificationQueue *)notQueue
-                             syncdQueue:(SNTSyncdQueue *)syncdQueue
-                                 logger:(std::shared_ptr<Logger>)logger
-                             watchItems:(std::shared_ptr<WatchItems>)watchItems {
+- (instancetype)initWithNotificationQueue:(SNTNotificationQueue*)notQueue
+                               syncdQueue:(SNTSyncdQueue*)syncdQueue
+                        netExtensionQueue:(SNTNetworkExtensionQueue*)netExtQueue
+                                   logger:(std::shared_ptr<santa::Logger>)logger
+                               watchItems:(std::shared_ptr<santa::WatchItems>)watchItems
+                      sandboxExpectations:
+                          (std::shared_ptr<santa::SandboxExpectations>)sandboxExpectations
+                          flushCacheBlock:(void (^)(santa::FlushCacheMode,
+                                                    santa::FlushCacheReason))flushCacheBlock
+                          cacheCountBlock:(NSArray<NSNumber*>* (^)(void))cacheCountBlock
+                          checkCacheBlock:(SNTAction (^)(SantaVnode))checkCacheBlock
+                       metricsExportBlock:(void (^)(void (^reply)(BOOL)))metricsExportBlock {
   self = [super init];
   if (self) {
     _logger = logger;
-    _authResultCache = authResultCache;
     _watchItems = std::move(watchItems);
+    _sandboxExpectations = std::move(sandboxExpectations);
     _notQueue = notQueue;
     _syncdQueue = syncdQueue;
+    _netExtQueue = netExtQueue;
+    _flushCacheBlock = flushCacheBlock;
+    _cacheCountsBlock = cacheCountBlock;
+    _checkCacheBlock = checkCacheBlock;
+    _metricsExportBlock = metricsExportBlock;
 
-    _commandQ = dispatch_queue_create("com.northpolesec.santa.cmdq", DISPATCH_QUEUE_SERIAL);
-    dispatch_set_target_queue(_commandQ, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    _generalQ = dispatch_queue_create_with_target(
+        "com.northpolesec.santa.generalXPCq", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+
+    _commandQ = dispatch_queue_create_with_target(
+        "com.northpolesec.santa.cmdq", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+
+    _netFlowQ = dispatch_queue_create_with_target("com.northpolesec.santa.daemon.networkflow",
+                                                  DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
+                                                  dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
 
     _temporaryMonitorMode = santa::TemporaryMonitorMode::Create(
         [SNTConfigurator configurator], _notQueue,
-        ^(SNTStoredTemporaryMonitorModeAuditEvent *auditEvent) {
+        ^(SNTStoredTemporaryMonitorModeAuditEvent* auditEvent) {
           [[SNTDatabaseController eventTable] addStoredEvent:auditEvent];
           [syncdQueue addStoredEvent:auditEvent];
         });
@@ -105,24 +158,23 @@ double watchdogRAMPeak = 0;
 #pragma mark Cache ops
 
 - (void)cacheCounts:(void (^)(uint64_t, uint64_t))reply {
-  NSArray<NSNumber *> *counts = self->_authResultCache->CacheCounts();
+  NSArray<NSNumber*>* counts = self.cacheCountsBlock();
   reply([counts[0] unsignedLongLongValue], [counts[1] unsignedLongLongValue]);
 }
 
 - (void)flushCache:(void (^)(BOOL))reply {
-  self->_authResultCache->FlushCache(FlushCacheMode::kAllCaches,
-                                     FlushCacheReason::kExplicitCommand);
+  self.flushCacheBlock(FlushCacheMode::kAllCaches, FlushCacheReason::kExplicitCommand);
   reply(YES);
 }
 
 - (void)checkCacheForVnodeID:(SantaVnode)vnodeID withReply:(void (^)(SNTAction))reply {
-  reply(self->_authResultCache->CheckCache(vnodeID));
+  reply(self.checkCacheBlock(vnodeID));
 }
 
 #pragma mark Database ops
 
 - (void)databaseRuleCounts:(void (^)(RuleCounts ruleTypeCounts))reply {
-  SNTRuleTable *rdb = [SNTDatabaseController ruleTable];
+  SNTRuleTable* rdb = [SNTDatabaseController ruleTable];
   __block RuleCounts ruleCounts{
       .binary = [rdb binaryRuleCount],
       .certificate = [rdb certificateRuleCount],
@@ -136,7 +188,7 @@ double watchdogRAMPeak = 0;
 
   // Update counts with data from StaticRules configuration
   [[rdb cachedStaticRules]
-      enumerateKeysAndObjectsUsingBlock:^(NSString *key, SNTRule *rule, BOOL *stop) {
+      enumerateKeysAndObjectsUsingBlock:^(NSString* key, SNTRule* rule, BOOL* stop) {
         switch (rule.type) {
           case SNTRuleTypeCDHash: ruleCounts.cdhash++; break;
           case SNTRuleTypeBinary: ruleCounts.binary++; break;
@@ -156,15 +208,15 @@ double watchdogRAMPeak = 0;
   reply(ruleCounts);
 }
 
-- (void)databaseRuleAddExecutionRules:(NSArray<SNTRule *> *)executionRules
-                      fileAccessRules:(NSArray<SNTFileAccessRule *> *)fileAccessRules
+- (void)databaseRuleAddExecutionRules:(NSArray<SNTRule*>*)executionRules
+                      fileAccessRules:(NSArray<SNTFileAccessRule*>*)fileAccessRules
                           ruleCleanup:(SNTRuleCleanup)cleanupType
                                source:(SNTRuleAddSource)source
-                                reply:(void (^)(BOOL, NSArray<NSError *> *error))reply {
+                                reply:(void (^)(BOOL, NSArray<NSError*>* error))reply {
 #ifndef DEBUG
-  SNTConfigurator *config = [SNTConfigurator configurator];
+  SNTConfigurator* config = [SNTConfigurator configurator];
   if (source == SNTRuleAddSourceSantactl && (config.syncBaseURL || config.staticRules.count > 0)) {
-    NSError *error;
+    NSError* error;
     [SNTError populateError:&error
                    withCode:SNTErrorCodeManualRulesDisabled
                     message:@"Rejected by the Santa daemon"
@@ -174,7 +226,7 @@ double watchdogRAMPeak = 0;
   }
 #endif
 
-  SNTRuleTable *ruleTable = [SNTDatabaseController ruleTable];
+  SNTRuleTable* ruleTable = [SNTDatabaseController ruleTable];
 
   // If any rules are added that are not plain allowlist rules, then flush decision cache.
   // In particular, the addition of allowlist compiler rules should cause a cache flush.
@@ -182,7 +234,7 @@ double watchdogRAMPeak = 0;
   BOOL flushCache = ((cleanupType != SNTRuleCleanupNone) || (fileAccessRules.count > 0) ||
                      [ruleTable addedRulesShouldFlushDecisionCache:executionRules]);
 
-  NSArray<NSError *> *errors;
+  NSArray<NSError*>* errors;
   BOOL success = [ruleTable addExecutionRules:executionRules
                               fileAccessRules:fileAccessRules
                                   ruleCleanup:cleanupType
@@ -194,7 +246,9 @@ double watchdogRAMPeak = 0;
   // The actual cache flushing happens after the new rules have been added to the database.
   if (flushCache) {
     LOGI(@"Flushing caches");
-    self->_authResultCache->FlushCache(FlushCacheMode::kAllCaches, FlushCacheReason::kRulesChanged);
+    if (self.flushCacheBlock) {
+      self.flushCacheBlock(FlushCacheMode::kAllCaches, FlushCacheReason::kRulesChanged);
+    }
   }
 
   reply(success, errors);
@@ -204,22 +258,95 @@ double watchdogRAMPeak = 0;
   reply([[SNTDatabaseController eventTable] pendingEventsCount]);
 }
 
-- (void)databaseEventsPending:(void (^)(NSArray<SNTStoredEvent *> *events))reply {
+- (void)databaseEventsPending:(void (^)(NSArray<SNTStoredEvent*>* events))reply {
   reply([[SNTDatabaseController eventTable] pendingEvents]);
 }
 
-- (void)databaseRemoveEventsWithIDs:(NSArray *)ids {
+- (void)databaseRemoveEventsWithIDs:(NSArray*)ids {
   [[SNTDatabaseController eventTable] deleteEventsWithIds:ids];
 }
 
-- (void)databaseRuleForIdentifiers:(SNTRuleIdentifiers *)identifiers
-                             reply:(void (^)(SNTRule *))reply {
+- (void)databaseRuleForIdentifiers:(SNTRuleIdentifiers*)identifiers
+                             reply:(void (^)(SNTRule*))reply {
   reply([[SNTDatabaseController ruleTable] executionRuleForIdentifiers:[identifiers toStruct]]);
 }
 
-- (void)dataFileAccessRuleForTarget:(NSString *)path reply:(void (^)(NSString *, NSString *))reply {
-  __block NSString *ruleName;
-  __block NSString *ruleVersion;
+- (void)staticDecisionForFilePath:(NSString*)filePath
+                      identifiers:(SNTRuleIdentifiers*)identifiers
+                            reply:(void (^)(SNTRule* rule, NSString* decision))reply {
+  SNTRule* rule =
+      [[SNTDatabaseController ruleTable] executionRuleForIdentifiers:[identifiers toStruct]];
+
+  if (rule) {
+    NSString* action;
+    switch (rule.state) {
+      case SNTRuleStateBlock:
+      case SNTRuleStateSilentBlock: action = @"Denied by rule"; break;
+      default: action = @"Allowed by rule"; break;
+    }
+    reply(rule, action);
+    return;
+  }
+
+  SNTConfigurator* config = [SNTConfigurator configurator];
+
+  // CEL fallback rules cannot be evaluated statically (they require an
+  // ActivationCallbackBlock with process-level context like ancestors and
+  // args). Report their existence so the user knows the static prediction
+  // is incomplete.
+  if (config.celFallbackRules.count > 0) {
+    reply(nil, @"Unknown - cannot evaluate statically");
+    return;
+  }
+
+  // Platform binaries are allowlisted ahead of the scope checks and client
+  // mode default (mirrors the corresponding check in SNTPolicyProcessor).
+  MOLCodesignChecker* csc = [[MOLCodesignChecker alloc] initWithBinaryPath:filePath error:nil];
+  if (csc.platformBinary) {
+    reply(nil, @"Allowlist");
+    return;
+  }
+
+  // Check blocked path regex (mirrors SNTPolicyProcessor.fileIsScopeBlocked:)
+  NSRegularExpression* blockedRe = config.blockedPathRegex;
+  if (blockedRe && [blockedRe numberOfMatchesInString:filePath
+                                              options:0
+                                                range:NSMakeRange(0, filePath.length)]) {
+    reply(nil, @"Blocked (Regex)");
+    return;
+  }
+
+  // Note: Page zero protection (enablePageZeroProtection + isMissingPageZero)
+  // and bad signature protection (enableBadSignatureProtection) are omitted.
+  // Both require reading/validating the file at runtime. The fileinfo output
+  // already has dedicated "Page Zero" and "Validation" keys for these checks.
+
+  // Check allowed path regex (mirrors SNTPolicyProcessor.fileIsScopeAllowed:)
+  NSRegularExpression* allowedRe = config.allowedPathRegex;
+  if (allowedRe && [allowedRe numberOfMatchesInString:filePath
+                                              options:0
+                                                range:NSMakeRange(0, filePath.length)]) {
+    reply(nil, @"Allowed (Regex)");
+    return;
+  }
+
+  // Note: SNTPolicyProcessor.fileIsScopeAllowed: also returns "Not a Mach-O"
+  // for non-Mach-O files, effectively allowing them. This check requires an
+  // SNTFileInfo object (not just a path). The fileinfo "Type" key already
+  // shows whether the file is a Mach-O, so users can cross-reference.
+
+  // Default based on client mode
+  switch (config.clientMode) {
+    case SNTClientModeMonitor: reply(nil, @"Allowed (Unknown, Monitor mode)"); return;
+    case SNTClientModeStandalone: reply(nil, @"Blocked (Unknown, Standalone mode)"); return;
+    case SNTClientModeLockdown: reply(nil, @"Blocked (Unknown, Lockdown mode)"); return;
+    default: reply(nil, @"Blocked (Unknown)"); return;
+  }
+}
+
+- (void)dataFileAccessRuleForTarget:(NSString*)path reply:(void (^)(NSString*, NSString*))reply {
+  __block NSString* ruleName;
+  __block NSString* ruleVersion;
 
   _watchItems->FindPoliciesForTargets(^(santa::LookupPolicyBlock lookup_policy_block) {
     std::optional<std::shared_ptr<santa::WatchItemPolicyBase>> policy =
@@ -237,12 +364,12 @@ double watchdogRAMPeak = 0;
   reply([SNTConfigurator configurator].staticRules.count);
 }
 
-- (void)retrieveAllExecutionRules:(void (^)(NSArray<SNTRule *> *, NSError *))reply {
+- (void)retrieveAllExecutionRules:(void (^)(NSArray<SNTRule*>*, NSError*))reply {
 #ifndef DEBUG
-  SNTConfigurator *config = [SNTConfigurator configurator];
+  SNTConfigurator* config = [SNTConfigurator configurator];
   // Do not return any rules if syncBaseURL or static rules are set and return an error.
   if (config.syncBaseURL || config.staticRules.count) {
-    NSError *error;
+    NSError* error;
     [SNTError populateError:&error
                    withCode:SNTErrorCodeManualRulesDisabled
                      format:@"SyncBaseURL is set"];
@@ -251,24 +378,24 @@ double watchdogRAMPeak = 0;
   }
 #endif
 
-  NSArray<SNTRule *> *rules = [[SNTDatabaseController ruleTable] retrieveAllExecutionRules];
+  NSArray<SNTRule*>* rules = [[SNTDatabaseController ruleTable] retrieveAllExecutionRules];
   reply(rules, nil);
 }
 
 - (void)retrieveAllFileAccessRules:
-    (void (^)(NSDictionary<NSString *, NSDictionary *> *fileAccessRules, NSError *error))reply {
+    (void (^)(NSDictionary<NSString*, NSDictionary*>* fileAccessRules, NSError* error))reply {
 #ifdef DEBUG
   reply([[SNTDatabaseController ruleTable] retrieveAllFileAccessRules], nil);
 #else
-  NSError *err = [SNTError
+  NSError* err = [SNTError
       createErrorWithFormat:@"File access rule retrieval not supported in release builds."];
   reply(nil, err);
 
 #endif
 }
 
-- (void)databaseRulesHash:(void (^)(NSString *, NSString *))reply {
-  SNTRuleTableRulesHash *rulesHash = [[SNTDatabaseController ruleTable] hashOfHashes];
+- (void)databaseRulesHash:(void (^)(NSString*, NSString*))reply {
+  SNTRuleTableRulesHash* rulesHash = [[SNTDatabaseController ruleTable] hashOfHashes];
   reply(rulesHash.executionRulesHash, rulesHash.fileAccessRulesHash);
 }
 
@@ -282,8 +409,8 @@ double watchdogRAMPeak = 0;
   reply(watchdogCPUEvents, watchdogRAMEvents, watchdogCPUPeak, watchdogRAMPeak);
 }
 
-- (void)watchItemsState:(void (^)(BOOL, uint64_t, NSString *,
-                                  santa::WatchItems::DataSource dataSource, NSString *,
+- (void)watchItemsState:(void (^)(BOOL, uint64_t, NSString*,
+                                  santa::WatchItems::DataSource dataSource, NSString*,
                                   NSTimeInterval))reply {
   std::optional<WatchItemsState> optionalState = self->_watchItems->State();
 
@@ -301,11 +428,11 @@ double watchdogRAMPeak = 0;
   reply([[SNTConfigurator configurator] clientMode]);
 }
 
-- (void)fullSyncLastSuccess:(void (^)(NSDate *))reply {
+- (void)fullSyncLastSuccess:(void (^)(NSDate*))reply {
   reply([[SNTConfigurator configurator] fullSyncLastSuccess]);
 }
 
-- (void)ruleSyncLastSuccess:(void (^)(NSDate *))reply {
+- (void)ruleSyncLastSuccess:(void (^)(NSDate*))reply {
   reply([[SNTConfigurator configurator] ruleSyncLastSuccess]);
 }
 
@@ -313,19 +440,35 @@ double watchdogRAMPeak = 0;
   reply([[SNTConfigurator configurator] syncTypeRequired]);
 }
 
-- (void)blockUSBMount:(void (^)(BOOL))reply {
-  reply([[SNTConfigurator configurator] blockUSBMount]);
+- (void)removableMediaAction:(void (^)(SNTRemovableMediaAction))reply {
+  reply([[SNTConfigurator configurator] removableMediaAction]);
 }
 
-- (void)remountUSBMode:(void (^)(NSArray<NSString *> *))reply {
-  reply([[SNTConfigurator configurator] remountUSBMode]);
+- (void)removableMediaRemountFlags:(void (^)(NSArray<NSString*>*))reply {
+  reply([[SNTConfigurator configurator] removableMediaRemountFlags]);
 }
 
-- (void)blockNetworkMount:(void (^)(NSNumber *))reply {
+- (void)encryptedRemovableMediaAction:(void (^)(SNTRemovableMediaAction))reply {
+  reply([[SNTConfigurator configurator] encryptedRemovableMediaAction]);
+}
+
+- (void)encryptedRemovableMediaRemountFlags:(void (^)(NSArray<NSString*>*))reply {
+  reply([[SNTConfigurator configurator] encryptedRemovableMediaRemountFlags]);
+}
+
+- (void)blockNetworkMount:(void (^)(NSNumber*))reply {
   // If blocking network mounts is enabled, respond with the number of
   // host exceptions, otherwise nil.
-  SNTConfigurator *configurator = [SNTConfigurator configurator];
+  SNTConfigurator* configurator = [SNTConfigurator configurator];
   reply(configurator.blockNetworkMount ? @(configurator.allowedNetworkMountHosts.count) : nil);
+}
+
+- (void)fullSyncInterval:(void (^)(NSUInteger))reply {
+  reply([SNTConfigurator configurator].fullSyncInterval);
+}
+
+- (void)pushNotificationsFullSyncInterval:(void (^)(NSUInteger))reply {
+  reply([SNTConfigurator configurator].pushNotificationsFullSyncInterval);
 }
 
 - (void)enableBundles:(void (^)(BOOL))reply {
@@ -344,112 +487,186 @@ double watchdogRAMPeak = 0;
   reply([SNTConfigurator configurator].disableUnknownEventUpload);
 }
 
-- (void)updateSyncSettings:(SNTConfigBundle *)result reply:(void (^)(void))reply {
-  SNTConfigurator *configurator = [SNTConfigurator configurator];
+- (void)updateSyncSettings:(SNTConfigBundle*)result reply:(void (^)(void))reply {
+  SNTConfigurator* configurator = [SNTConfigurator configurator];
 
-  [result clientMode:^(SNTClientMode m) {
-    [configurator setSyncServerClientMode:m];
+  // Snapshot CEL state to detect changes across the commit, including the
+  // "rules disappeared from the server's config on a clean sync" case where
+  // the bundle has no celFallbackRules slot but the wipe removed pre-existing
+  // rules. The post-batch read catches this uniformly with the rules-changed
+  // and rules-newly-added cases.
+  NSData* oldCELData = [SNTCELFallbackRule serializeArray:[configurator celFallbackRules]];
+
+  BOOL committed = [configurator performSyncStateBatch:^{
+    [result clearSyncStateBeforeApply:^(BOOL clear) {
+      if (clear) {
+        [configurator clearSyncState];
+      }
+    }];
+
+    // Persist the mode transition inside the batch so it commits atomically
+    // with the rest of sync-derived state. TMM's enforcement side effects
+    // (Revoke + GUI notify) run after the batch via NewModeTransitionReceived
+    // so that `Available(nil)` reads consistent post-commit state.
+    [result modeTransition:^(SNTModeTransition* val) {
+      [configurator setSyncServerModeTransition:val];
+    }];
+
+    [result clientMode:^(SNTClientMode m) {
+      [configurator setSyncServerClientMode:m];
+    }];
+
+    [result syncType:^(SNTSyncType val) {
+      [configurator setSyncTypeRequired:val];
+    }];
+
+    [result allowlistRegex:^(NSString* val) {
+      [configurator
+          setSyncServerAllowedPathRegex:[NSRegularExpression regularExpressionWithPattern:val
+                                                                                  options:0
+                                                                                    error:NULL]];
+    }];
+
+    [result blocklistRegex:^(NSString* val) {
+      [configurator
+          setSyncServerBlockedPathRegex:[NSRegularExpression regularExpressionWithPattern:val
+                                                                                  options:0
+                                                                                    error:NULL]];
+    }];
+
+    [result removableMediaAction:^(NSString* val) {
+      [configurator setSyncServerRemovableMediaAction:val];
+    }];
+
+    [result removableMediaRemountFlags:^(NSArray<NSString*>* val) {
+      [configurator setSyncServerRemovableMediaRemountFlags:val];
+    }];
+
+    [result encryptedRemovableMediaAction:^(NSString* val) {
+      [configurator setSyncServerEncryptedRemovableMediaAction:val];
+    }];
+
+    [result encryptedRemovableMediaRemountFlags:^(NSArray<NSString*>* val) {
+      [configurator setSyncServerEncryptedRemovableMediaRemountFlags:val];
+    }];
+
+    [result blockNetworkMount:^(BOOL val) {
+      [configurator setSyncServerBlockNetworkMount:val];
+    }];
+
+    [result bannedNetworkMountBlockMessage:^(NSString* val) {
+      [configurator setSyncServerBannedNetworkMountBlockMessage:val];
+    }];
+
+    [result allowedNetworkMountHosts:^(NSArray<NSString*>* val) {
+      [configurator setSyncServerAllowedNetworkMountHosts:val];
+    }];
+
+    [result enableBundles:^(BOOL val) {
+      [configurator setEnableBundles:val];
+    }];
+
+    [result enableTransitiveRules:^(BOOL val) {
+      [configurator setEnableTransitiveRules:val];
+    }];
+
+    [result enableAllEventUpload:^(BOOL val) {
+      [configurator setEnableAllEventUpload:val];
+    }];
+
+    [result disableUnknownEventUpload:^(BOOL val) {
+      [configurator setDisableUnknownEventUpload:val];
+    }];
+
+    [result overrideFileAccessAction:^(NSString* val) {
+      [configurator setSyncServerOverrideFileAccessAction:val];
+    }];
+
+    [result exportConfiguration:^(SNTExportConfiguration* val) {
+      LOGD(@"Received export configuration: %@", val);
+      [configurator setSyncServerExportConfig:val];
+    }];
+
+    [result fullSyncLastSuccess:^(NSDate* val) {
+      [configurator setFullSyncLastSuccess:val];
+    }];
+
+    [result ruleSyncLastSuccess:^(NSDate* val) {
+      [configurator setRuleSyncLastSuccess:val];
+    }];
+
+    [result networkExtensionSettings:^(SNTSyncNetworkExtensionSettings* val) {
+      [configurator setSyncServerSyncNetworkExtensionSettings:val];
+    }];
+
+    [result pushTokenChain:^(NSArray<NSString*>* val) {
+      [configurator setSyncServerPushTokenChain:val];
+    }];
+
+    [result telemetryFilterExpressions:^(NSArray<NSString*>* val) {
+      [configurator setSyncServerTelemetryFilterExpressions:val];
+    }];
+
+    [result celFallbackRules:^(NSArray<SNTCELFallbackRule*>* val) {
+      [configurator setSyncServerCELFallbackRules:val];
+    }];
+
+    [result eventDetailURL:^(NSString* val) {
+      [configurator setSyncServerEventDetailURL:val];
+    }];
+
+    [result eventDetailText:^(NSString* val) {
+      [configurator setSyncServerEventDetailText:val];
+    }];
+
+    [result fileAccessEventDetailURL:^(NSString* val) {
+      [configurator setSyncServerFileAccessEventDetailURL:val];
+    }];
+
+    [result fileAccessEventDetailText:^(NSString* val) {
+      [configurator setSyncServerFileAccessEventDetailText:val];
+    }];
+
+    [result fullSyncInterval:^(NSUInteger val) {
+      [configurator setSyncServerFullSyncInterval:val];
+    }];
+
+    [result pushNotificationsFullSyncInterval:^(NSUInteger val) {
+      [configurator setSyncServerPushNotificationsFullSyncInterval:val];
+    }];
   }];
 
-  [result syncType:^(SNTSyncType val) {
-    [configurator setSyncTypeRequired:val];
-  }];
-
-  [result allowlistRegex:^(NSString *val) {
-    [configurator
-        setSyncServerAllowedPathRegex:[NSRegularExpression regularExpressionWithPattern:val
-                                                                                options:0
-                                                                                  error:NULL]];
-  }];
-
-  [result blocklistRegex:^(NSString *val) {
-    [configurator
-        setSyncServerBlockedPathRegex:[NSRegularExpression regularExpressionWithPattern:val
-                                                                                options:0
-                                                                                  error:NULL]];
-  }];
-
-  [result blockUSBMount:^(BOOL val) {
-    [configurator setSyncServerBlockUSBMount:val];
-  }];
-
-  [result remountUSBMode:^(NSArray *val) {
-    [configurator setRemountUSBMode:val];
-  }];
-
-  [result blockNetworkMount:^(BOOL val) {
-    [configurator setSyncServerBlockNetworkMount:val];
-  }];
-
-  [result bannedNetworkMountBlockMessage:^(NSString *val) {
-    [configurator setSyncServerBannedNetworkMountBlockMessage:val];
-  }];
-
-  [result allowedNetworkMountHosts:^(NSArray<NSString *> *val) {
-    [configurator setSyncServerAllowedNetworkMountHosts:val];
-  }];
-
-  [result enableBundles:^(BOOL val) {
-    [configurator setEnableBundles:val];
-  }];
-
-  [result enableTransitiveRules:^(BOOL val) {
-    [configurator setEnableTransitiveRules:val];
-  }];
-
-  [result enableAllEventUpload:^(BOOL val) {
-    [configurator setEnableAllEventUpload:val];
-  }];
-
-  [result disableUnknownEventUpload:^(BOOL val) {
-    [configurator setDisableUnknownEventUpload:val];
-  }];
-
-  [result overrideFileAccessAction:^(NSString *val) {
-    [configurator setSyncServerOverrideFileAccessAction:val];
-  }];
-
-  [result exportConfiguration:^(SNTExportConfiguration *val) {
-    LOGD(@"Received export configuration: %@", val);
-    [configurator setSyncServerExportConfig:val];
-  }];
-
-  [result fullSyncLastSuccess:^(NSDate *val) {
-    [configurator setFullSyncLastSuccess:val];
-  }];
-
-  [result ruleSyncLastSuccess:^(NSDate *val) {
-    [configurator setFullSyncLastSuccess:val];
-  }];
-
-  [result modeTransition:^(SNTModeTransition *val) {
-    // The _temporaryMonitorMode object is responsible for updating configurator as appropriate
+  // Mode-transition enforcement and GUI notification run after the batch so
+  // Available(nil) reads from the just-committed state. Bundle accessors are
+  // pure synchronous reads (see SNTConfigBundle.mm), so re-invoking the same
+  // callback shape is safe and short-circuits when the bundle carries no
+  // modeTransition.
+  [result modeTransition:^(SNTModeTransition* val) {
     _temporaryMonitorMode->NewModeTransitionReceived(val);
   }];
 
-  [result eventDetailURL:^(NSString *val) {
-    [configurator setSyncServerEventDetailURL:val];
-  }];
-
-  [result eventDetailText:^(NSString *val) {
-    [configurator setSyncServerEventDetailText:val];
-  }];
+  if (committed) {
+    NSData* newCELData = [SNTCELFallbackRule serializeArray:[configurator celFallbackRules]];
+    if (![oldCELData isEqualToData:newCELData] && self.flushCacheBlock) {
+      self.flushCacheBlock(FlushCacheMode::kAllCaches, FlushCacheReason::kCELFallbackRulesChanged);
+    }
+  }
 
   reply();
 }
 
-- (void)retrieveStatsState:(void (^)(NSDate *, NSString *))reply {
+- (void)retrieveStatsState:(void (^)(NSDate*, NSString*))reply {
   reply([[SNTConfigurator configurator] lastStatsSubmissionTimestamp],
         [[SNTConfigurator configurator] lastStatsSubmissionVersion]);
 }
 
-- (void)saveStatsSubmissionAttemptTime:(NSDate *)timestamp version:(NSString *)version {
+- (void)saveStatsSubmissionAttemptTime:(NSDate*)timestamp version:(NSString*)version {
   [[SNTConfigurator configurator] saveStatsSubmissionAttemptTime:timestamp version:version];
 }
 
 #pragma mark Command Ops
 
-- (void)killProcesses:(SNTKillRequest *)killRequest reply:(void (^)(SNTKillResponse *))reply {
+- (void)killProcesses:(SNTKillRequest*)killRequest reply:(void (^)(SNTKillResponse*))reply {
   // Perform work asynchronously to not hold up processing other XPC messages
   dispatch_async(self.commandQ, ^{
     reply(santa::KillingMachine(killRequest));
@@ -458,17 +675,30 @@ double watchdogRAMPeak = 0;
 
 #pragma mark Metrics Ops
 
-- (void)metrics:(void (^)(NSDictionary *))reply {
-  SNTMetricSet *metricSet = [SNTMetricSet sharedInstance];
+- (void)metrics:(void (^)(NSDictionary*))reply {
+  SNTMetricSet* metricSet = [SNTMetricSet sharedInstance];
   reply([metricSet export]);
+}
+
+- (void)exportMetrics:(void (^)(BOOL))reply {
+  if (![[SNTConfigurator configurator] exportMetrics]) {
+    reply(NO);
+    return;
+  }
+
+  if (self.metricsExportBlock) {
+    self.metricsExportBlock(reply);
+  } else {
+    reply(NO);
+  }
 }
 
 #pragma mark GUI Ops
 
-- (void)setNotificationListener:(NSXPCListenerEndpoint *)listener {
+- (void)setNotificationListener:(NSXPCListenerEndpoint*)listener {
   // This will leak the underlying NSXPCConnection when "fast user switching" occurs.
   // It is not worth the trouble to fix. Maybe future self will feel differently.
-  MOLXPCConnection *c = [[MOLXPCConnection alloc] initClientWithListener:listener];
+  MOLXPCConnection* c = [[MOLXPCConnection alloc] initClientWithListener:listener];
   c.remoteInterface = [SNTXPCNotifierInterface notifierInterface];
   [c resume];
   self.notQueue.notifierConnection = c;
@@ -481,25 +711,25 @@ double watchdogRAMPeak = 0;
   // Instead of reusing the existing connection, create a new connection to the sync service.
   // Otherwise, the isFCMListening message would potentially be queued behind various long lived
   // sync operations.
-  MOLXPCConnection *conn = [SNTXPCSyncServiceInterface configuredConnection];
+  MOLXPCConnection* conn = [SNTXPCSyncServiceInterface configuredConnection];
   [conn resume];
   [conn.remoteObjectProxy pushNotificationStatus:^(SNTPushNotificationStatus response) {
     reply(response);
   }];
 }
 
-- (void)pushNotificationServerAddress:(void (^)(NSString *))reply {
+- (void)pushNotificationServerAddress:(void (^)(NSString*))reply {
   // This message should be handled in a timely manner, santactl status waits for the response.
   // Instead of reusing the existing connection, create a new connection to the sync service.
   // Otherwise, the message would potentially be queued behind various long lived sync operations.
-  MOLXPCConnection *conn = [SNTXPCSyncServiceInterface configuredConnection];
+  MOLXPCConnection* conn = [SNTXPCSyncServiceInterface configuredConnection];
   [conn resume];
-  [conn.remoteObjectProxy pushNotificationServerAddress:^(NSString *serverAddress) {
+  [conn.remoteObjectProxy pushNotificationServerAddress:^(NSString* serverAddress) {
     reply(serverAddress);
   }];
 }
 
-- (void)postRuleSyncNotificationForApplication:(NSString *)app reply:(void (^)(void))reply {
+- (void)postRuleSyncNotificationForApplication:(NSString*)app reply:(void (^)(void))reply {
   [[self.notQueue.notifierConnection remoteObjectProxy] postRuleSyncNotificationForApplication:app];
   reply();
 }
@@ -511,9 +741,9 @@ double watchdogRAMPeak = 0;
 ///  @param event The offending event, fileBundleHash & fileBundleBinaryCount need to be populated.
 ///  @param events Next bundle events.
 ///
-- (void)syncBundleEvent:(SNTStoredExecutionEvent *)event
-          relatedEvents:(NSArray<SNTStoredExecutionEvent *> *)events {
-  SNTEventTable *eventTable = [SNTDatabaseController eventTable];
+- (void)syncBundleEvent:(SNTStoredExecutionEvent*)event
+          relatedEvents:(NSArray<SNTStoredExecutionEvent*>*)events {
+  SNTEventTable* eventTable = [SNTDatabaseController eventTable];
 
   // Delete the event cached by the execution controller.
   [eventTable deleteEventWithId:event.idx];
@@ -548,55 +778,86 @@ double watchdogRAMPeak = 0;
 
 #pragma mark Control Ops
 
-- (BOOL)verifyPathIsSanta:(NSString *)path {
+static const char* const kAllowedCanonicalBundlePaths[] = {
+    kSantaStagingAppPath,
+    kSantaAppPath,
+};
+
+- (BOOL)verifyPathIsSanta:(NSString*)path {
   if (path.length == 0) {
     LOGE(@"No path provided");
     return NO;
   }
 
-  BOOL isDir;
-  if (![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] || !isDir) {
-    LOGE(@"Installation path is not a directory: %@", path);
+  struct stat lst;
+  if (lstat(path.UTF8String, &lst) != 0) {
+    LOGE(@"lstat failed for %@: %d", path, errno);
+    return NO;
+  }
+  if (S_ISLNK(lst.st_mode)) {
+    LOGE(@"Bundle root is a symlink: %@", path);
+    return NO;
+  }
+  if (!S_ISDIR(lst.st_mode)) {
+    LOGE(@"Bundle root is not a directory: %@", path);
+    return NO;
+  }
+  if (lst.st_uid != 0 || lst.st_gid != 0) {
+    LOGE(@"Bundle root not owned by root:wheel: %@ (uid=%u gid=%u)", path, lst.st_uid, lst.st_gid);
     return NO;
   }
 
-  NSError *err;
-  MOLCodesignChecker *cc = [[MOLCodesignChecker alloc] initWithBinaryPath:path error:&err];
+  char resolved[PATH_MAX];
+  if (realpath(path.UTF8String, resolved) == NULL) {
+    LOGE(@"realpath failed for %@: %d", path, errno);
+    return NO;
+  }
+  BOOL canonicalAllowed = NO;
+  for (const char* allowed : kAllowedCanonicalBundlePaths) {
+    if (strcmp(resolved, allowed) == 0) {
+      canonicalAllowed = YES;
+      break;
+    }
+  }
+  if (!canonicalAllowed) {
+    LOGE(@"Resolved path %s is not a permitted install location", resolved);
+    return NO;
+  }
 
+  NSError* err;
+  MOLCodesignChecker* cc = [[MOLCodesignChecker alloc] initWithBinaryPath:path error:&err];
   if (err) {
     LOGE(@"Failed to validate install path: %@", err);
     return NO;
   }
-
   if (![cc.teamID isEqualToString:@"ZMCG7MLDV9"] ||
       ![cc.signingID isEqualToString:@"com.northpolesec.santa"]) {
     LOGE(@"Unexpected application: %@:%@", cc.teamID, cc.signingID);
     return NO;
   }
-
   return YES;
 }
 
-- (void)setAppOwnershipAndPermissions:(NSString *)path {
-  NSFileManager *fm = [NSFileManager defaultManager];
-  NSDirectoryEnumerator<NSURL *> *dirEnumerator = [fm enumeratorAtURL:[NSURL fileURLWithPath:path]
-                                           includingPropertiesForKeys:nil
-                                                              options:0
-                                                         errorHandler:nil];
+- (void)setAppOwnershipAndPermissions:(NSString*)path {
+  NSFileManager* fm = [NSFileManager defaultManager];
+  NSDirectoryEnumerator<NSURL*>* dirEnumerator = [fm enumeratorAtURL:[NSURL fileURLWithPath:path]
+                                          includingPropertiesForKeys:nil
+                                                             options:0
+                                                        errorHandler:nil];
 
-  NSDictionary<NSFileAttributeKey, id> *attrs = @{
+  NSDictionary<NSFileAttributeKey, id>* attrs = @{
     NSFileOwnerAccountID : @(0),       // root
     NSFileGroupOwnerAccountID : @(0),  // wheel
   };
 
-  void (^SetAttrs)(NSString *) = ^void(NSString *filePath) {
-    NSError *error;
+  void (^SetAttrs)(NSString*) = ^void(NSString* filePath) {
+    NSError* error;
     if (![fm setAttributes:attrs ofItemAtPath:filePath error:&error]) {
       LOGW(@"Unable to set ownership: %@: %@", filePath, error);
     }
   };
 
-  for (NSURL *file in dirEnumerator) {
+  for (NSURL* file in dirEnumerator) {
     SetAttrs(file.path);
   }
 
@@ -605,61 +866,161 @@ double watchdogRAMPeak = 0;
 
 - (void)reloadSystemExtension {
   LOGI(@"Trigger SystemExtension activation");
-  NSTask *t = [[NSTask alloc] init];
+  NSTask* t = [[NSTask alloc] init];
   t.launchPath = [@(kSantaAppPath) stringByAppendingString:@"/Contents/MacOS/Santa"];
   t.arguments = @[ @"--load-system-extension" ];
   [t launch];
 }
 
-- (void)installSantaApp:(NSString *)tempPath reply:(void (^)(BOOL))reply {
-  LOGI(@"Trigger Santa installation from: %@", tempPath);
+- (void)installSantaApp:(NSString*)tempPath reply:(void (^)(BOOL))reply {
+  LOGI(@"Trigger Santa installation; caller-supplied path: %@", tempPath);
 
-  if (![self verifyPathIsSanta:tempPath]) {
-    LOGE(@"Unable to verify Santa for installation: %@", tempPath);
+  if (![tempPath isEqualToString:@(kSantaMigrationAppPath)]) {
+    LOGW(@"Caller-supplied path %@ differs from expected %s; proceeding with expected path",
+         tempPath, kSantaMigrationAppPath);
+  }
+
+  if ([[SNTConfigurator configurator] isSyncV2Enabled] &&
+      santa::SNTIsLiteAppBundle(@(kSantaMigrationAppPath))) {
+    LOGE(@"Refusing to install Lite version while SyncV2 is enabled");
     reply(NO);
     return;
   }
 
-  [self setAppOwnershipAndPermissions:tempPath];
+  NSFileManager* fm = [NSFileManager defaultManager];
+  NSError* error = nil;
 
-  NSString *installPath = @(kSantaAppPath);
-  NSFileManager *fm = [NSFileManager defaultManager];
-  NSError *error;
+  NSURL* migrationAppURL = [NSURL fileURLWithPath:@(kSantaMigrationAppPath)];
+  NSURL* stagingDirURL = [NSURL fileURLWithPath:@(kSantaStagingDir)];
+  NSURL* stagingAppURL = [NSURL fileURLWithPath:@(kSantaStagingAppPath)];
+  NSURL* appURL = [NSURL fileURLWithPath:@(kSantaAppPath)];
+  NSURL* backupURL = [NSURL fileURLWithPath:@(kSantaAppBackupPath)];
 
-  if (![fm removeItemAtPath:installPath error:&error]) {
-    LOGE(@"Failed to remove %@: %@", installPath, error);
+  // Clear any leftover staging dir
+  if ([fm fileExistsAtPath:stagingDirURL.path]) {
+    if (![fm removeItemAtURL:stagingDirURL error:&error]) {
+      LOGE(@"Failed to remove leftover staging dir: %@", error);
+      reply(NO);
+      return;
+    }
+  }
+
+  // Create fresh staging dir owned by root:wheel, mode 0700.
+  NSDictionary* dirAttrs = @{
+    NSFilePosixPermissions : @0700,
+    NSFileOwnerAccountID : @0,
+    NSFileGroupOwnerAccountID : @0,
+  };
+  if (![fm createDirectoryAtURL:stagingDirURL
+          withIntermediateDirectories:NO
+                           attributes:dirAttrs
+                                error:&error]) {
+    LOGE(@"Failed to create staging dir: %@", error);
     reply(NO);
     return;
   }
 
-  if (![fm moveItemAtPath:tempPath toPath:installPath error:&error]) {
-    LOGE(@"Failed to remove %@: %@", installPath, error);
+  // Move bundle from /migration into santad tamper protected /staging.
+  // santad's ES client self-mute keeps the tamper handler from denying our
+  // own ops. Do not shell out to NSTask for any of these steps.
+  if (![fm moveItemAtURL:migrationAppURL toURL:stagingAppURL error:&error]) {
+    LOGE(@"Failed to move bundle from migration to staging: %@", error);
+    [fm removeItemAtURL:stagingDirURL error:nil];
     reply(NO);
     return;
+  }
+
+  // Verify on the staged bundle.
+  if (![self verifyPathIsSanta:stagingAppURL.path]) {
+    LOGE(@"Pre-swap verify failed for %@", stagingAppURL.path);
+    [fm removeItemAtURL:stagingDirURL error:nil];
+    reply(NO);
+    return;
+  }
+
+  // Atomic install via replaceItemAtURL. End state:
+  //   /Applications/Santa.app          = new bundle
+  //   /Applications/Santa.app.previous = previous-good bundle (auto-protected
+  //                                      by the existing /Applications/Santa.app
+  //                                      kPrefix tamper rule)
+  //   /var/db/santa/staging/Santa.app  = gone (moved out)
+  //   /var/db/santa/staging/           = empty directory
+  if (![fm replaceItemAtURL:appURL
+              withItemAtURL:stagingAppURL
+             backupItemName:@"Santa.app.previous"
+                    options:NSFileManagerItemReplacementWithoutDeletingBackupItem
+           resultingItemURL:nil
+                      error:&error]) {
+    LOGE(@"Failed to replace /Applications/Santa.app: %@", error);
+    [fm removeItemAtURL:stagingDirURL error:nil];
+    reply(NO);
+    return;
+  }
+
+  [self setAppOwnershipAndPermissions:appURL.path];
+
+  // post move verify
+  if (![self verifyPathIsSanta:appURL.path]) {
+    LOGE(@"Post-swap verify failed for /Applications/Santa.app; rolling back");
+
+    // Atomic rollback on failure.
+    // Restore the previous-good bundle and discard the rejected bundle.
+    NSError* rollbackErr = nil;
+    if (![fm replaceItemAtURL:appURL
+                withItemAtURL:backupURL
+               backupItemName:nil
+                      options:0
+             resultingItemURL:nil
+                        error:&rollbackErr]) {
+      LOGE(@"CRITICAL: rollback failed: %@. /Applications/Santa.app may be "
+           @"inconsistent. Currently-loaded sysex continues to run.",
+           rollbackErr);
+    }
+
+    [fm removeItemAtURL:stagingDirURL error:nil];
+    reply(NO);
+    return;
+  }
+
+  // Success. Clean up the backup.
+  NSError* backupRmErr = nil;
+  if (![fm removeItemAtURL:backupURL error:&backupRmErr]) {
+    LOGW(@"Failed to remove backup at %@: %@", backupURL.path, backupRmErr);
+  }
+
+  // Cleanup the now-empty staging dir.
+  NSError* stagingRmErr = nil;
+  if (![fm removeItemAtURL:stagingDirURL error:&stagingRmErr]) {
+    LOGW(@"Failed to remove staging dir: %@", stagingRmErr);
   }
 
   reply(YES);
-
   [self reloadSystemExtension];
 }
 
 - (void)reloadNetworkExtension {
   LOGI(@"Trigger Santa Network Extension (Content Filter) activation");
-  NSTask *t = [[NSTask alloc] init];
+  NSTask* t = [[NSTask alloc] init];
   t.launchPath = [@(kSantaAppPath) stringByAppendingString:@"/Contents/MacOS/Santa"];
   t.arguments = @[ @"--load-network-extension" ];
   [t launch];
 }
 
 - (void)installNetworkExtension:(void (^)(BOOL))reply {
+  if (![self.netExtQueue shouldInstallNetworkExtension]) {
+    LOGI(@"Network extension installation/upgrade not authorized");
+    reply(NO);
+    return;
+  }
+
   LOGI(@"Trigger santanetd (network extension) installation");
 
   // Verify the network extension bundle exists
-  NSString *netdBundlePath =
+  NSString* netdBundlePath =
       [@(kSantaAppPath) stringByAppendingString:@"/Contents/Library/SystemExtensions/"
                                                 @"com.northpolesec.santa.netd.systemextension"];
 
-  NSFileManager *fm = [NSFileManager defaultManager];
+  NSFileManager* fm = [NSFileManager defaultManager];
   BOOL isDir;
   if (![fm fileExistsAtPath:netdBundlePath isDirectory:&isDir] || !isDir) {
     LOGE(@"Network extension bundle not found at: %@", netdBundlePath);
@@ -667,30 +1028,81 @@ double watchdogRAMPeak = 0;
     return;
   }
 
+  // Let the caller know the installation will be triggered.
+  // The actual installation happens asynchronously.
   reply(YES);
 
   [self reloadNetworkExtension];
 }
 
-- (void)exportTelemetryWithReply:(void (^)(BOOL))reply {
-  _logger->ExportTelemetry();
-  reply(YES);
+- (void)installNetworkExtensionForce:(BOOL)force reply:(void (^)(BOOL))reply {
+  // Don't bother checking bundle version info if the network extension isn't authorized
+  if (![self.netExtQueue shouldInstallNetworkExtension]) {
+    reply(NO);
+    return;
+  }
+
+  if (!force && ![self.netExtQueue networkExtensionNeedsUpgrade]) {
+    reply(NO);
+    return;
+  }
+
+  [self installNetworkExtension:reply];
 }
 
-- (void)requestTemporaryMonitorModeWithDurationMinutes:(NSNumber *)requestedDuration
-                                                 reply:(void (^)(uint32_t, NSError *))reply {
-  NSError *err;
+- (void)shouldInstallNetworkExtension:(void (^)(BOOL))reply {
+  reply([self.netExtQueue shouldInstallNetworkExtension]);
+}
+
+- (void)registerNetworkExtensionWithProtocolVersion:(NSString*)protocolVersion
+                                              reply:(void (^)(SNTNetworkExtensionSettings* settings,
+                                                              NSString* santaProtocolVersion,
+                                                              NSError* error))reply {
+  NSError* error;
+
+  if (![[SNTConfigurator configurator] isSyncV2Enabled]) {
+    [SNTError populateError:&error
+                   withCode:SNTErrorCodeNetworkExtensionNotAuthorized
+                     format:@"Network extension registration is not authorized."];
+    reply(nil, nil, error);
+    return;
+  }
+
+  SNTNetworkExtensionSettings* settings =
+      [self.netExtQueue handleRegistrationWithProtocolVersion:protocolVersion error:&error];
+  reply(settings, kSantaNetworkExtensionProtocolVersion, error);
+
+  // When the network extension registers, it may have just been enabled which can
+  // reset network connections. Trigger a NATS reconnect to ensure push notifications
+  // are working immediately.
+  if (settings) {
+    LOGI(@"Network extension registered, triggering push notification reconnect");
+    [self.syncdQueue pushNotificationReconnect];
+  }
+}
+
+- (void)exportTelemetryWithReply:(void (^)(BOOL))reply {
+  // Perform work asynchronously to not hold up processing other XPC messages
+  dispatch_async(self.generalQ, ^{
+    _logger->ExportTelemetry();
+    reply(YES);
+  });
+}
+
+- (void)requestTemporaryMonitorModeWithDurationMinutes:(NSNumber*)requestedDuration
+                                                 reply:(void (^)(uint32_t, NSError*))reply {
+  NSError* err;
   uint32_t duration = _temporaryMonitorMode->RequestMinutes(requestedDuration, &err);
   reply(duration, err);
 }
 
-- (void)temporaryMonitorModeSecondsRemaining:(void (^)(NSNumber *))reply {
+- (void)temporaryMonitorModeSecondsRemaining:(void (^)(NSNumber*))reply {
   std::optional<uint64_t> secsRemaining = _temporaryMonitorMode->SecondsRemaining();
   reply(secsRemaining.has_value() ? @(*secsRemaining) : nil);
 }
 
-- (void)cancelTemporaryMonitorMode:(void (^)(NSError *))reply {
-  NSError *err;
+- (void)cancelTemporaryMonitorMode:(void (^)(NSError*))reply {
+  NSError* err;
   if (!_temporaryMonitorMode->Cancel()) {
     err = [SNTError createErrorWithFormat:@"Machine is not currently in temporary Monitor Mode"];
   }
@@ -699,6 +1111,81 @@ double watchdogRAMPeak = 0;
 
 - (void)checkTemporaryMonitorModePolicyAvailable:(void (^)(BOOL))reply {
   reply(_temporaryMonitorMode->Available(nil));
+}
+
+#pragma mark Network Extension Ops
+
+- (void)reportNetworkFlows:(NSArray<SNDProcessFlows*>*)processFlows
+               windowStart:(NSDate*)windowStart
+                 windowEnd:(NSDate*)windowEnd
+                     reply:(void (^)(void))reply {
+  dispatch_async(self.netFlowQ, ^{
+    [self.netExtQueue handleNetworkFlows:processFlows windowStart:windowStart windowEnd:windowEnd];
+  });
+  reply();
+}
+
+- (void)networkExtensionLoadedBundleVersionInfo:(void (^)(NSDictionary* bundleInfo))reply {
+  [self.netExtQueue networkExtensionBundleVersionInfo:reply];
+}
+
+- (void)networkExtensionEnabled:(void (^)(BOOL enabled))reply {
+  SNTSyncNetworkExtensionSettings* settings =
+      [[SNTConfigurator configurator] syncNetworkExtensionSettings];
+  reply(settings ? settings.enable : NO);
+}
+
+- (void)networkExtensionLoaded:(void (^)(BOOL loaded))reply {
+  reply([self.netExtQueue isLoaded]);
+}
+
+#pragma mark Sandbox ops
+
+- (void)prepareSandboxExec:(SNTSandboxExecRequest*)request
+                     reply:(void (^)(NSString* profile, NSError* error))reply {
+  if (!request || !request.identifiers) {
+    reply(nil, [SNTError createErrorWithCode:SNTErrorCodeSandboxInvalidRequest
+                                      format:@"Invalid sandbox request"]);
+    return;
+  }
+
+  SNTRule* rule = [[SNTDatabaseController ruleTable]
+      executionRuleForIdentifiers:[request.identifiers toStruct]];
+  if (!rule) {
+    reply(nil, [SNTError createErrorWithCode:SNTErrorCodeSandboxRuleNotFound
+                                      format:@"No matching rule"]);
+    return;
+  }
+
+  if (rule.seatbeltPolicy.length == 0) {
+    reply(nil, [SNTError createErrorWithCode:SNTErrorCodeSandboxRuleNotSeatbelt
+                                      format:@"Rule is not a seatbelt rule"]);
+    return;
+  }
+
+  audit_token_t peer = [MOLXPCConnection currentPeerAuditToken];
+  if (audit_token_to_pid(peer) == 0) {
+    reply(nil, [SNTError createErrorWithCode:SNTErrorCodeSandboxInternal
+                                      format:@"Failed to obtain peer audit token"]);
+    return;
+  }
+
+  switch (_sandboxExpectations->Register(peer, request)) {
+    case santa::SandboxExpectations::RegisterResult::kOk: break;
+    case santa::SandboxExpectations::RegisterResult::kDuplicate:
+      reply(nil, [SNTError createErrorWithCode:SNTErrorCodeSandboxAlreadyPending
+                                        format:@"Concurrent sandbox request rejected"]);
+      return;
+    case santa::SandboxExpectations::RegisterResult::kCapacityExceeded:
+      reply(nil, [SNTError createErrorWithCode:SNTErrorCodeSandboxCapacityExceeded
+                                        format:@"Sandbox expectation capacity exceeded"]);
+      return;
+  }
+
+  LOGI(@"Registered sandbox expectation for %@ (dev=%llu ino=%llu)",
+       request.resolvedPath ?: @"(unknown)", request.fsDev, request.fsIno);
+
+  reply(rule.seatbeltPolicy, nil);
 }
 
 @end

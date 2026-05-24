@@ -12,8 +12,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
+#import "Source/common/es/SNTEndpointSecurityEventHandler.h"
 #include "Source/santad/EventProviders/FAAPolicyProcessor.h"
-#include "Source/santad/EventProviders/SNTEndpointSecurityEventHandler.h"
 #import "Source/santad/EventProviders/SNTEndpointSecurityProcessFileAccessAuthorizer.h"
 
 #include <EndpointSecurity/EndpointSecurity.h>
@@ -24,9 +24,9 @@
 #include <set>
 
 #include "Source/common/TestUtils.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/common/faa/WatchItemPolicy.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
 #include "Source/santad/EventProviders/MockFAAPolicyProcessor.h"
 
 using santa::CheckPolicyBlock;
@@ -76,7 +76,7 @@ void SetExpectationsForProcessFileAccessAuthorizerInit(
                                                           0, 0, nil, nil);
   auto mockFAAProxy = std::make_shared<santa::ProcessFAAPolicyProcessorProxy>(mockFAA);
 
-  SNTEndpointSecurityProcessFileAccessAuthorizer *procFAAClient =
+  SNTEndpointSecurityProcessFileAccessAuthorizer* procFAAClient =
       [[SNTEndpointSecurityProcessFileAccessAuthorizer alloc] initWithESAPI:mockESApi
                                                                     metrics:nullptr
                                                          faaPolicyProcessor:mockFAAProxy
@@ -84,7 +84,7 @@ void SetExpectationsForProcessFileAccessAuthorizerInit(
 
   [procFAAClient enable];
 
-  for (const auto &event : expectedEventSubs) {
+  for (const auto& event : expectedEventSubs) {
     XCTAssertNoThrow(santa::EventTypeToString(event));
   }
 
@@ -125,7 +125,7 @@ void SetExpectationsForProcessFileAccessAuthorizerInit(
     checkPolicyBlockResult = block(pwip);
   };
 
-  SNTEndpointSecurityProcessFileAccessAuthorizer *procFAAClient =
+  SNTEndpointSecurityProcessFileAccessAuthorizer* procFAAClient =
       [[SNTEndpointSecurityProcessFileAccessAuthorizer alloc] initWithESAPI:mockESApi
                                                                     metrics:nullptr
                                                          faaPolicyProcessor:mockFAAProxy

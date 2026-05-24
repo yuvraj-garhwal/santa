@@ -14,7 +14,7 @@
 /// limitations under the License.
 
 #import "Source/santad/SNTPolicyProcessor.h"
-#include "Source/common/SNTCommonEnums.h"
+#import "Source/common/SNTCommonEnums.h"
 
 #import <Foundation/Foundation.h>
 #include <Kernel/kern/cs_blobs.h>
@@ -22,19 +22,22 @@
 #import <Security/Security.h>
 
 #import "Source/common/CertificateHelpers.h"
+#include "Source/common/CodeSigningIdentifierUtils.h"
 #import "Source/common/MOLCodesignChecker.h"
+#import "Source/common/SNTCELFallbackRule.h"
 #import "Source/common/SNTCachedDecision.h"
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTDeepCopy.h"
 #import "Source/common/SNTFileInfo.h"
+#import "Source/common/SNTKVOManager.h"
 #import "Source/common/SNTLogging.h"
 #import "Source/common/SNTRule.h"
 #import "Source/common/SigningIDHelpers.h"
 #include "Source/common/String.h"
 #include "Source/common/cel/Evaluator.h"
 #import "Source/santad/DataLayer/SNTRuleTable.h"
-
 #include "absl/container/flat_hash_map.h"
+#include "absl/status/statusor.h"
 #include "cel/v1.pb.h"
 
 enum class PlatformBinaryState {
@@ -43,14 +46,23 @@ enum class PlatformBinaryState {
   kStaticCheck,
 };
 
-struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd) {
-  SNTRuleIdentifiers *ri =
+struct CELEvaluationResult {
+  bool succeeded;            // Whether CEL evaluation succeeded
+  bool decisionMade;         // If !succeeded, whether a decision was made (fail-closed)
+  SNTRuleState resultState;  // If succeeded, the resulting state
+};
+
+struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
+  SNTRuleIdentifiers* ri =
       [[SNTRuleIdentifiers alloc] initWithRuleIdentifiers:{
                                                               .cdhash = cd.cdhash,
                                                               .binarySHA256 = cd.sha256,
                                                               .signingID = cd.signingID,
                                                               .certificateSHA256 = cd.certSHA256,
                                                               .teamID = cd.teamID,
+                                                              .bundleID = FormatBundleID(
+                                                                  cd.bundleIdentifier, cd.teamID,
+                                                                  cd.platformBinary),
                                                           }
                                          andSigningStatus:cd.signingStatus];
 
@@ -61,9 +73,21 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd) {
   std::unique_ptr<santa::cel::Evaluator<false>> celEvaluatorV1_;
   std::unique_ptr<santa::cel::Evaluator<true>> celEvaluatorV2_;
   std::shared_ptr<santa::EntitlementsFilter> entitlementsFilter_;
+  // Arena used for constant folding during compilation of fallback rules.
+  // Declared before celFallbackRules_ so that C++ reverse destruction
+  // order destroys rules first, then the arena they reference.
+  std::shared_ptr<google::protobuf::Arena> celFallbackArena_;
+  struct CompiledFallbackRule {
+    std::shared_ptr<::google::api::expr::runtime::CelExpression> expression;
+    NSString* customMsg;
+    NSString* customURL;
+  };
+  std::vector<CompiledFallbackRule> celFallbackRules_;
 }
-@property SNTRuleTable *ruleTable;
-@property SNTConfigurator *configurator;
+@property SNTRuleTable* ruleTable;
+@property SNTConfigurator* configurator;
+@property dispatch_queue_t celFallbackQueue;
+@property SNTKVOManager* celFallbackRulesObserver;
 @end
 
 @implementation SNTPolicyProcessor
@@ -88,11 +112,27 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd) {
       LOGW(@"Failed to create CEL v2 evaluator: %s",
            std::string(evaluatorV2.status().message()).c_str());
     }
+
+    _celFallbackQueue =
+        dispatch_queue_create("com.northpolesec.santa.cel_fallback", DISPATCH_QUEUE_SERIAL);
+
+    // Pre-compile any existing fallback rules
+    [self compileFallbackRules:_configurator.celFallbackRules];
+
+    // Observe changes to fallback rules
+    __weak __typeof(self) weakSelf = self;
+    _celFallbackRulesObserver =
+        [[SNTKVOManager alloc] initWithObject:_configurator
+                                     selector:@selector(celFallbackRules)
+                                         type:[NSArray class]
+                                     callback:^(id oldValue, id newValue) {
+                                       [weakSelf compileFallbackRules:(NSArray*)newValue];
+                                     }];
   }
   return self;
 }
 
-- (instancetype)initWithRuleTable:(SNTRuleTable *)ruleTable
+- (instancetype)initWithRuleTable:(SNTRuleTable*)ruleTable
                entitlementsFilter:(std::shared_ptr<santa::EntitlementsFilter>)entitlementsFilter {
   self = [self init];
   if (self) {
@@ -102,90 +142,285 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd) {
   return self;
 }
 
+- (void)compileFallbackRules:(NSArray<SNTCELFallbackRule*>*)rules {
+  if (!celEvaluatorV2_) {
+    return;
+  }
+
+  if (rules.count > 10) {
+    LOGE(@"Number of CEL fallback rules is above the limit of 10");
+    return;
+  }
+
+  // Create a fresh arena for this batch of compiled rules.
+  // The arena must outlive the compiled plans since constant folding stores
+  // data on it.
+  __block auto arena = std::make_shared<google::protobuf::Arena>();
+  __block std::vector<CompiledFallbackRule> compiled;
+  compiled.reserve(rules.count);
+  bool compileFailed = false;
+  for (SNTCELFallbackRule* rule in rules) {
+    auto result =
+        celEvaluatorV2_->Compile(santa::NSStringToUTF8StringView(rule.celExpr), arena.get());
+    if (result.ok()) {
+      compiled.push_back({std::move(*result), rule.customMsg, rule.customURL});
+    } else {
+      LOGE(@"Failed to compile CEL fallback expression '%@': %s", rule.celExpr,
+           std::string(result.status().message()).c_str());
+      compileFailed = true;
+      break;
+    }
+  }
+
+  if (compileFailed) {
+    return;
+  }
+
+  dispatch_sync(self.celFallbackQueue, ^{
+    // Release old rules before the old arena (order matters).
+    celFallbackRules_ = std::move(compiled);
+    celFallbackArena_ = std::move(arena);
+  });
+}
+
+- (BOOL)evaluateCELFallbackExpressions:(SNTCachedDecision*)cd
+                    activationCallback:(ActivationCallbackBlock)activationCallback {
+  if (!celEvaluatorV2_ || !activationCallback) {
+    return NO;
+  }
+
+  // Snapshot the compiled rules and arena under the lock so their
+  // lifetimes extend through evaluation even if compileFallbackRules
+  // swaps them concurrently.
+  __block std::vector<CompiledFallbackRule> rules;
+  __block std::shared_ptr<google::protobuf::Arena> arenaRef;
+  dispatch_sync(self.celFallbackQueue, ^{
+    rules = celFallbackRules_;
+    arenaRef = celFallbackArena_;
+  });
+
+  if (rules.empty()) {
+    return NO;
+  }
+
+  auto activation = activationCallback(/*useV2=*/true);
+
+  // Use a stack-local arena for evaluation temporaries.
+  google::protobuf::Arena evalArena;
+
+  for (size_t i = 0; i < rules.size(); ++i) {
+    CELEvaluationResult celResult = [self evaluateCompiledCELExpression:rules[i].expression.get()
+                                                                  useV2:true
+                                                         cachedDecision:cd
+                                                             activation:*activation
+                                                              evalArena:&evalArena
+                                                      inFallbackContext:YES];
+
+    if (!celResult.succeeded) {
+      if (celResult.decisionMade) {
+        return YES;
+      }
+      continue;
+    }
+
+    cd.decision = (celResult.resultState == SNTRuleStateAllow ||
+                   celResult.resultState == SNTRuleStateAllowCompiler)
+                      ? SNTEventStateAllowCELFallback
+                      : SNTEventStateBlockCELFallback;
+    cd.customMsg = rules[i].customMsg;
+    cd.customURL = rules[i].customURL;
+    return YES;
+  }
+
+  return NO;
+}
+
+- (CELEvaluationResult)
+    evaluateCompiledCELExpression:(const ::google::api::expr::runtime::CelExpression*)expression
+                            useV2:(bool)useV2
+                   cachedDecision:(SNTCachedDecision*)cd
+                       activation:(const ::google::api::expr::runtime::BaseActivation&)activation
+                        evalArena:(google::protobuf::Arena*)evalArena
+                inFallbackContext:(BOOL)inFallbackContext {
+  int returnValue = 0;
+  bool cacheable = true;
+  std::optional<uint64_t> touchIDCooldownMinutes;
+
+  if (useV2) {
+    const auto& v2Activation = static_cast<const santa::cel::Activation<true>&>(activation);
+    assert(dynamic_cast<const santa::cel::Activation<true>*>(&activation) != nullptr);
+    auto evalResult = celEvaluatorV2_->Evaluate(expression, v2Activation, evalArena);
+
+    if (!evalResult.ok()) {
+      LOGE(@"Failed to evaluate CEL expression: %s",
+           std::string(evalResult.status().message()).c_str());
+      if ([SNTConfigurator configurator].failClosed) {
+        cd.decision = SNTEventStateBlockUnknown;
+        return {.succeeded = false, .decisionMade = true, .resultState = {}};
+      }
+      return {.succeeded = false, .decisionMade = false, .resultState = {}};
+    }
+
+    returnValue = static_cast<int>(evalResult->value);
+    cacheable = evalResult->cacheable;
+    touchIDCooldownMinutes = evalResult->touchIDCooldownMinutes;
+  } else {
+    const auto& v1Activation = static_cast<const santa::cel::Activation<false>&>(activation);
+    assert(dynamic_cast<const santa::cel::Activation<false>*>(&activation) != nullptr);
+    auto evalResult = celEvaluatorV1_->Evaluate(expression, v1Activation, evalArena);
+
+    if (!evalResult.ok()) {
+      LOGE(@"Failed to evaluate CEL expression: %s",
+           std::string(evalResult.status().message()).c_str());
+      if ([SNTConfigurator configurator].failClosed) {
+        cd.decision = SNTEventStateBlockUnknown;
+        return {.succeeded = false, .decisionMade = true, .resultState = {}};
+      }
+      return {.succeeded = false, .decisionMade = false, .resultState = {}};
+    }
+
+    returnValue = static_cast<int>(evalResult->value);
+    cacheable = evalResult->cacheable;
+    // V1 doesn't support TouchID, so cooldown is always nullopt
+  }
+
+  SNTRuleState resultState;
+  if (useV2) {
+    using ReturnValue = santa::cel::CELProtoTraits<true>::ReturnValue;
+    switch (static_cast<ReturnValue>(returnValue)) {
+      case ReturnValue::UNSPECIFIED:
+        return {.succeeded = false, .decisionMade = false, .resultState = {}};
+      case ReturnValue::ALLOWLIST: resultState = SNTRuleStateAllow; break;
+      case ReturnValue::ALLOWLIST_COMPILER: resultState = SNTRuleStateAllowCompiler; break;
+      case ReturnValue::BLOCKLIST: resultState = SNTRuleStateBlock; break;
+      case ReturnValue::SILENT_BLOCKLIST: resultState = SNTRuleStateSilentBlock; break;
+      case ReturnValue::AUDIT:
+        // AUDIT is identical to ALLOWLIST on the client; the only difference
+        // is that the resulting event is flagged so the sync server can
+        // distinguish audit-only matches.
+        cd.auditReturn = YES;
+        resultState = SNTRuleStateAllow;
+        break;
+      case ReturnValue::REQUIRE_TOUCHID_ONLY:
+        // REQUIRE_TOUCHID_ONLY is like REQUIRE_TOUCHID but it skips the Santa dialog
+        cd.silentTouchID = YES;
+        [[fallthrough]];
+      case ReturnValue::REQUIRE_TOUCHID:
+        // REQUIRE_TOUCHID responses are not cacheable.
+        cd.holdAndAsk = YES;
+        cd.cacheable = NO;
+        resultState = SNTRuleStateBlock;
+        // Extract cooldown if specified via require_touchid_with_cooldown_minutes()
+        if (touchIDCooldownMinutes.has_value()) {
+          cd.touchIDCooldownMinutes = @(touchIDCooldownMinutes.value());
+        }
+        break;
+      case ReturnValue::SEATBELT:
+        // SEATBELT is not supported from CEL fallback rules: a fallback rule
+        // does not carry a seatbelt_policy, so there is nothing to enforce
+        // with. Reject before touching `cd` so no state leaks to the next
+        // fallback iteration. The sync server should not send fallback rules
+        // that can return SEATBELT; this is a defense-in-depth check.
+        if (inFallbackContext) {
+          LOGW(@"CEL fallback expression returned SEATBELT; ignoring (fallback "
+               @"rules cannot carry a seatbelt policy)");
+          return {.succeeded = false, .decisionMade = false, .resultState = {}};
+        }
+        // SEATBELT responses are not cacheable: the per-exec expectation is
+        // one-shot, so every execution must re-check via prepareSandboxExec.
+        resultState = SNTRuleStateSeatbelt;
+        cd.cacheable = NO;
+        break;
+      default:
+        LOGW(@"Unexpected return value from CEL expression: %d", returnValue);
+        return {.succeeded = false, .decisionMade = false, .resultState = {}};
+    }
+  } else {
+    using ReturnValue = santa::cel::CELProtoTraits<false>::ReturnValue;
+    switch (static_cast<ReturnValue>(returnValue)) {
+      case ReturnValue::ALLOWLIST: resultState = SNTRuleStateAllow; break;
+      case ReturnValue::ALLOWLIST_COMPILER: resultState = SNTRuleStateAllowCompiler; break;
+      case ReturnValue::BLOCKLIST: resultState = SNTRuleStateBlock; break;
+      case ReturnValue::SILENT_BLOCKLIST: resultState = SNTRuleStateSilentBlock; break;
+      default:
+        LOGW(@"Unexpected return value from CEL expression: %d", returnValue);
+        return {.succeeded = false, .decisionMade = false, .resultState = {}};
+    }
+  }
+
+  if (resultState == SNTRuleStateSilentBlock) {
+    cd.silentBlock = YES;
+  }
+
+  if (!cacheable) {
+    cd.cacheable = NO;
+  }
+
+  return {.succeeded = true, .decisionMade = false, .resultState = resultState};
+}
+
+- (CELEvaluationResult)evaluateCELExpressionForRule:(SNTRule*)rule
+                                     cachedDecision:(SNTCachedDecision*)cd
+                                 activationCallback:(ActivationCallbackBlock)activationCallback {
+  bool useV2 = (rule.state == SNTRuleStateCELv2);
+  auto activation = activationCallback(useV2);
+
+  google::protobuf::Arena arena;
+
+  if ((useV2 && !celEvaluatorV2_) || (!useV2 && !celEvaluatorV1_)) {
+    LOGE(@"CEL v%d evaluator unavailable", useV2 ? 2 : 1);
+    if ([SNTConfigurator configurator].failClosed) {
+      cd.decision = SNTEventStateBlockUnknown;
+      return {.succeeded = false, .decisionMade = true, .resultState = {}};
+    }
+    return {.succeeded = false, .decisionMade = false, .resultState = {}};
+  }
+
+  absl::StatusOr<std::unique_ptr<::google::api::expr::runtime::CelExpression>> compileResult;
+  if (useV2) {
+    assert(dynamic_cast<santa::cel::Activation<true>*>(activation.get()) != nullptr);
+    compileResult = celEvaluatorV2_->Compile(santa::NSStringToUTF8StringView(rule.celExpr), &arena);
+  } else {
+    assert(dynamic_cast<santa::cel::Activation<false>*>(activation.get()) != nullptr);
+    compileResult = celEvaluatorV1_->Compile(santa::NSStringToUTF8StringView(rule.celExpr), &arena);
+  }
+
+  if (!compileResult.ok()) {
+    LOGE(@"Failed to compile CEL rule (%@): %s", rule.celExpr,
+         std::string(compileResult.status().message()).c_str());
+    if ([SNTConfigurator configurator].failClosed) {
+      cd.decision = SNTEventStateBlockUnknown;
+      return {.succeeded = false, .decisionMade = true, .resultState = {}};
+    }
+    return {.succeeded = false, .decisionMade = false, .resultState = {}};
+  }
+
+  return [self evaluateCompiledCELExpression:compileResult->get()
+                                       useV2:useV2
+                              cachedDecision:cd
+                                  activation:*activation
+                                   evalArena:&arena
+                           inFallbackContext:NO];
+}
+
 // This method applies the rules to the cached decision object.
 //
 // It returns YES if the decision was made, NO if the decision was not made.
-- (BOOL)decision:(SNTCachedDecision *)cd
-                     forRule:(SNTRule *)rule
+- (BOOL)decision:(SNTCachedDecision*)cd
+                     forRule:(SNTRule*)rule
          withTransitiveRules:(BOOL)enableTransitiveRules
     andCELActivationCallback:(ActivationCallbackBlock)activationCallback {
   SNTRuleState state = rule.state;
   SNTRuleType type = rule.type;
 
   if ((state == SNTRuleStateCEL || state == SNTRuleStateCELv2) && activationCallback) {
-    bool useV2 = (state == SNTRuleStateCELv2);
-    auto activation = activationCallback(useV2);
-
-    absl::StatusOr<std::pair<int, bool>> evalResult;
-
-    if (useV2) {
-      auto *v2Activation = static_cast<santa::cel::Activation<true> *>(activation.get());
-      // In debug builds, ensure the returned type matches expectations, but no
-      // need to pay the RTTI cost in release builds since the number of returned
-      // types is small and should rarely change.
-      assert(dynamic_cast<santa::cel::Activation<true> *>(activation.get()) != nullptr);
-      evalResult = self->celEvaluatorV2_->CompileAndEvaluate(
-          santa::NSStringToUTF8StringView(rule.celExpr), *v2Activation);
-    } else {
-      auto *v1Activation = static_cast<santa::cel::Activation<false> *>(activation.get());
-      assert(dynamic_cast<santa::cel::Activation<false> *>(activation.get()) != nullptr);
-      evalResult = self->celEvaluatorV1_->CompileAndEvaluate(
-          santa::NSStringToUTF8StringView(rule.celExpr), *v1Activation);
+    CELEvaluationResult celResult = [self evaluateCELExpressionForRule:rule
+                                                        cachedDecision:cd
+                                                    activationCallback:activationCallback];
+    if (!celResult.succeeded) {
+      return celResult.decisionMade;
     }
-
-    if (!evalResult.ok()) {
-      LOGE(@"Failed to evaluate CEL rule (%@): %s", rule.celExpr,
-           std::string(evalResult.status().message()).c_str());
-
-      // If the CEL program failed to execute and the failClosed key is set
-      // to true, then we should block.
-      if ([SNTConfigurator configurator].failClosed) {
-        cd.decision = SNTEventStateBlockUnknown;
-        return YES;
-      }
-      return NO;
-    }
-
-    LOGD(@"Ran CEL program and received result: %d (cacheable %d)",
-         static_cast<int>(evalResult->first), evalResult->second);
-
-    if (useV2) {
-      using ReturnValue = santa::cel::CELProtoTraits<true>::ReturnValue;
-      switch (static_cast<ReturnValue>(evalResult->first)) {
-        case ReturnValue::ALLOWLIST: state = SNTRuleStateAllow; break;
-        case ReturnValue::ALLOWLIST_COMPILER: state = SNTRuleStateAllowTransitive; break;
-        case ReturnValue::BLOCKLIST: state = SNTRuleStateBlock; break;
-        case ReturnValue::SILENT_BLOCKLIST: state = SNTRuleStateSilentBlock; break;
-        case ReturnValue::REQUIRE_TOUCHID:
-          // REQUIRE_TOUCHID responses are not cacheable.
-          cd.holdAndAsk = YES;
-          cd.cacheable = NO;
-          state = SNTRuleStateBlock;
-          break;
-        case ReturnValue::REQUIRE_TOUCHID_ONLY:
-          // REQUIRE_TOUCHID_ONLY responses are not cacheable.
-          // Like REQUIRE_TOUCHID, but skips showing the block dialog.
-          cd.holdAndAsk = YES;
-          cd.silentTouchID = YES;
-          cd.cacheable = NO;
-          state = SNTRuleStateBlock;
-          break;
-        default: break;
-      }
-    } else {
-      using ReturnValue = santa::cel::CELProtoTraits<false>::ReturnValue;
-      switch (static_cast<ReturnValue>(evalResult->first)) {
-        case ReturnValue::ALLOWLIST: state = SNTRuleStateAllow; break;
-        case ReturnValue::ALLOWLIST_COMPILER: state = SNTRuleStateAllowTransitive; break;
-        case ReturnValue::BLOCKLIST: state = SNTRuleStateBlock; break;
-        case ReturnValue::SILENT_BLOCKLIST: state = SNTRuleStateSilentBlock; break;
-        default: break;
-      }
-    }
-
-    if (!evalResult->second) {
-      cd.cacheable = NO;
-    }
+    state = celResult.resultState;
   }
 
   static const auto decisions =
@@ -212,6 +447,20 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd) {
           {{SNTRuleTypeTeamID, SNTRuleStateAllow}, SNTEventStateAllowTeamID},
           {{SNTRuleTypeTeamID, SNTRuleStateSilentBlock}, SNTEventStateBlockTeamID},
           {{SNTRuleTypeTeamID, SNTRuleStateBlock}, SNTEventStateBlockTeamID},
+          {{SNTRuleTypeBundleID, SNTRuleStateAllow}, SNTEventStateAllowBundleID},
+          {{SNTRuleTypeBundleID, SNTRuleStateSilentBlock}, SNTEventStateBlockBundleID},
+          {{SNTRuleTypeBundleID, SNTRuleStateBlock}, SNTEventStateBlockBundleID},
+          // Seatbelt rules start out as a block of the rule's type. If the
+          // ancestor/sandbox check succeeds in the execution controller, the
+          // decision is flipped to the matching allow state via
+          // BlockToAllowDecision. Starting at block means the fail-safe outcome
+          // is to deny if the check is ever skipped.
+          {{SNTRuleTypeCDHash, SNTRuleStateSeatbelt}, SNTEventStateBlockCDHash},
+          {{SNTRuleTypeBinary, SNTRuleStateSeatbelt}, SNTEventStateBlockBinary},
+          {{SNTRuleTypeSigningID, SNTRuleStateSeatbelt}, SNTEventStateBlockSigningID},
+          {{SNTRuleTypeCertificate, SNTRuleStateSeatbelt}, SNTEventStateBlockCertificate},
+          {{SNTRuleTypeTeamID, SNTRuleStateSeatbelt}, SNTEventStateBlockTeamID},
+          {{SNTRuleTypeBundleID, SNTRuleStateSeatbelt}, SNTEventStateBlockBundleID},
       };
 
   auto iterator = decisions.find(std::pair<SNTRuleType, SNTRuleState>{type, state});
@@ -253,6 +502,12 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd) {
         return NO;
       }
       break;
+    case SNTRuleStateSeatbelt:
+      // Seatbelt decisions must not be cached: the per-exec expectation is
+      // one-shot, so every execution must re-check via prepareSandboxExec.
+      cd.cacheable = NO;
+      cd.seatbeltRequired = YES;
+      break;
     default:
       // If its not one of the special cases above, we don't need to do anything.
       break;
@@ -261,16 +516,19 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision *cd) {
   // We know we have a match so apply the custom messages
   cd.customMsg = rule.customMsg;
   cd.customURL = rule.customURL;
+  cd.staticRule = rule.staticRule;
+  cd.ruleId = rule.ruleId;
 
   return YES;
 }
 
 static void UpdateCachedDecisionSigningInfo(
-    SNTCachedDecision *cd, MOLCodesignChecker *csInfo, PlatformBinaryState platformBinaryState,
-    NSDictionary *_Nullable (^entitlementsFilterCallback)(NSDictionary *_Nullable entitlements)) {
+    SNTCachedDecision* cd, MOLCodesignChecker* csInfo, PlatformBinaryState platformBinaryState,
+    NSDictionary* _Nullable (^entitlementsFilterCallback)(NSDictionary* _Nullable entitlements)) {
   cd.certSHA256 = csInfo.leafCertificate.SHA256;
   cd.certCommonName = csInfo.leafCertificate.commonName;
   cd.certChain = csInfo.certificates;
+  cd.rawSigningID = csInfo.signingID;
   // Check if we need to get teamID from code signing.
   if (!cd.teamID) {
     cd.teamID = csInfo.teamID;
@@ -296,13 +554,14 @@ static void UpdateCachedDecisionSigningInfo(
     }
   }
 
-  NSDictionary *entitlements = csInfo.entitlements;
+  NSDictionary* entitlements = csInfo.entitlements;
+  cd.rawEntitlements = [entitlements sntDeepCopy];
 
   if (entitlementsFilterCallback) {
     cd.entitlements = entitlementsFilterCallback(entitlements);
     cd.entitlementsFiltered = (cd.entitlements.count != entitlements.count);
   } else {
-    cd.entitlements = [entitlements sntDeepCopy];
+    cd.entitlements = cd.rawEntitlements;
     cd.entitlementsFiltered = NO;
   }
 
@@ -310,53 +569,45 @@ static void UpdateCachedDecisionSigningInfo(
   cd.signingTime = csInfo.signingTime;
 }
 
-- (nonnull SNTCachedDecision *)
-           decisionForFileInfo:(nonnull SNTFileInfo *)fileInfo
-                   configState:(nonnull SNTConfigState *)configState
-                        cdhash:(nullable NSString *)cdhash
-                    fileSHA256:(nullable NSString *)fileSHA256
-             certificateSHA256:(nullable NSString *)certificateSHA256
-                        teamID:(nullable NSString *)teamID
-                     signingID:(nullable NSString *)signingID
+- (nonnull SNTCachedDecision*)
+           decisionForFileInfo:(nonnull SNTFileInfo*)fileInfo
+                   configState:(nonnull SNTConfigState*)configState
+                cachedDecision:(nonnull SNTCachedDecision*)cd
            platformBinaryState:(PlatformBinaryState)platformBinaryState
          signingStatusCallback:(SNTSigningStatus (^_Nonnull)())signingStatusCallback
             activationCallback:(nullable ActivationCallbackBlock)activationCallback
     entitlementsFilterCallback:
-        (NSDictionary *_Nullable (^_Nullable)(NSDictionary *_Nullable entitlements))
+        (NSDictionary* _Nullable (^_Nullable)(NSDictionary* _Nullable entitlements))
             entitlementsFilterCallback {
-  // Check the hash before allocating a SNTCachedDecision.
-  NSString *fileHash = fileSHA256 ?: fileInfo.SHA256;
-  SNTClientMode mode = configState.clientMode;
-
   // If the binary is a critical system binary, don't check its signature.
   // The binary was validated at startup when the rule table was initialized.
-  SNTCachedDecision *systemCd = self.ruleTable.criticalSystemBinaries[signingID];
-
+  SNTCachedDecision* systemCd = [self.ruleTable.criticalSystemBinaries[cd.signingID] copy];
   if (systemCd) {
-    systemCd.decisionClientMode = mode;
+    systemCd.decisionClientMode = configState.clientMode;
     return systemCd;
   }
 
-  // Allocate a new cached decision for the execution.
-  SNTCachedDecision *cd = [[SNTCachedDecision alloc] init];
-  cd.cdhash = cdhash;
-  cd.sha256 = fileHash;
-  cd.teamID = teamID;
-  cd.signingID = signingID;
+  if (!cd.sha256) {
+    cd.sha256 = fileInfo.SHA256;
+  }
   cd.signingStatus = signingStatusCallback();
-  cd.decisionClientMode = mode;
+  cd.platformBinary = (platformBinaryState == PlatformBinaryState::kRuntimeTrue);
+  cd.decisionClientMode = configState.clientMode;
   cd.quarantineURL = fileInfo.quarantineDataURL;
+  // CFBundleIdentifier is needed for BundleID rule lookup. SNTFileInfo
+  // memoizes the Info.plist parse, so this is cheap on repeat reads.
+  if (!cd.bundleIdentifier.length) {
+    cd.bundleIdentifier = fileInfo.bundleIdentifier;
+  }
 
-  NSError *csInfoError;
-  if (certificateSHA256.length) {
-    cd.certSHA256 = certificateSHA256;
-  } else {
+  NSError* csInfoError;
+  if (!cd.certSHA256.length) {
     // Grab the code signature, if there's an error don't try to capture
     // any of the signature details.
     // TODO(mlw): MOLCodesignChecker should be updated to still grab signing information
     // even if validity check fails. Once that is done, this code can be updated to grab
     // cert information so that it can still be reported to the sync server.
-    MOLCodesignChecker *csInfo = [fileInfo codesignCheckerWithError:&csInfoError];
+    MOLCodesignChecker* csInfo = [fileInfo codesignCheckerWithError:&csInfoError];
     if (csInfoError) {
       csInfo = nil;
       cd.decisionExtra = [NSString
@@ -368,7 +619,7 @@ static void UpdateCachedDecisionSigningInfo(
     }
   }
 
-  SNTRule *rule = [self.ruleTable executionRuleForIdentifiers:CreateRuleIDs(cd)];
+  SNTRule* rule = [self.ruleTable executionRuleForIdentifiers:CreateRuleIDs(cd)];
   if (rule) {
     // If we have a rule match we don't need to process any further.
     if ([self decision:cd
@@ -387,7 +638,17 @@ static void UpdateCachedDecisionSigningInfo(
     return cd;
   }
 
-  NSString *msg = [self fileIsScopeBlocked:fileInfo];
+  if ([self evaluateCELFallbackExpressions:cd activationCallback:activationCallback]) {
+    return cd;
+  }
+
+  if (platformBinaryState == PlatformBinaryState::kRuntimeTrue) {
+    cd.decisionExtra = @"Platform Binary";
+    cd.decision = SNTEventStateAllowPlatform;
+    return cd;
+  }
+
+  NSString* msg = [self fileIsScopeBlocked:fileInfo];
   if (msg) {
     cd.decisionExtra = msg;
     cd.decision = SNTEventStateBlockScope;
@@ -401,7 +662,7 @@ static void UpdateCachedDecisionSigningInfo(
     return cd;
   }
 
-  switch (mode) {
+  switch (configState.clientMode) {
     case SNTClientModeMonitor: cd.decision = SNTEventStateAllowUnknown; return cd;
     case SNTClientModeStandalone: cd.holdAndAsk = YES; [[fallthrough]];
     case SNTClientModeLockdown: cd.decision = SNTEventStateBlockUnknown; return cd;
@@ -409,57 +670,68 @@ static void UpdateCachedDecisionSigningInfo(
   }
 }
 
-- (nonnull SNTCachedDecision *)decisionForFileInfo:(nonnull SNTFileInfo *)fileInfo
-                                     targetProcess:(nonnull const es_process_t *)targetProc
-                                       configState:(nonnull SNTConfigState *)configState
-                                activationCallback:
-                                    (nullable ActivationCallbackBlock)activationCallback {
-  NSString *signingID;
-  NSString *teamID;
-  NSString *cdhash;
+- (nonnull SNTCachedDecision*)decisionForFileInfo:(nonnull SNTFileInfo*)fileInfo
+                                    targetProcess:(nonnull const es_process_t*)targetProc
+                                      configState:(nonnull SNTConfigState*)configState
+                               activationCallback:
+                                   (nullable ActivationCallbackBlock)activationCallback
+                                   cachedDecision:(nullable SNTCachedDecision*)existingDecision {
+  PlatformBinaryState pbs = targetProc->is_platform_binary ? PlatformBinaryState::kRuntimeTrue
+                                                           : PlatformBinaryState::kRuntimeFalse;
 
-  const char *entitlementsFilterTeamID = NULL;
+  const char* entitlementsFilterTeamID = NULL;
+  SNTCachedDecision* cd;
 
-  if (targetProc->codesigning_flags & CS_SIGNED && targetProc->codesigning_flags & CS_VALID) {
-    if (targetProc->signing_id.length > 0) {
-      if (targetProc->team_id.length > 0) {
-        entitlementsFilterTeamID = targetProc->team_id.data;
-        teamID = [NSString stringWithUTF8String:targetProc->team_id.data];
-        signingID =
-            [NSString stringWithFormat:@"%@:%@", teamID,
-                                       [NSString stringWithUTF8String:targetProc->signing_id.data]];
-      } else if (targetProc->is_platform_binary) {
-        entitlementsFilterTeamID = "platform";
-        signingID =
-            [NSString stringWithFormat:@"platform:%@",
-                                       [NSString stringWithUTF8String:targetProc->signing_id.data]];
-      }
+  if (existingDecision) {
+    cd = [[SNTCachedDecision alloc] initWithCachedIdentity:existingDecision];
+    // Derive entitlementsFilterTeamID from the cached decision. The cd.teamID
+    // was originally set under the same guards used in the else branch
+    // (CS_SIGNED, CS_VALID, signing_id exists, team_id exists), so a non-nil
+    // teamID implies all those conditions were satisfied.
+    if (cd.teamID.length) {
+      entitlementsFilterTeamID = cd.teamID.UTF8String;
+    } else if (targetProc->is_platform_binary) {
+      entitlementsFilterTeamID = "platform";
     }
+  } else {
+    cd = [[SNTCachedDecision alloc] init];
 
-    // Only consider the CDHash for processes that have CS_KILL or CS_HARD set.
-    // This ensures that the OS will kill the process if the CDHash was tampered
-    // with and code was loaded that didn't match a page hash.
-    if (targetProc->codesigning_flags & CS_KILL || targetProc->codesigning_flags & CS_HARD) {
-      static NSString *const kCDHashFormatString = @"%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
-                                                    "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x";
+    if (targetProc->codesigning_flags & CS_SIGNED && targetProc->codesigning_flags & CS_VALID) {
+      if (targetProc->signing_id.length > 0) {
+        if (targetProc->team_id.length > 0) {
+          entitlementsFilterTeamID = targetProc->team_id.data;
+          cd.teamID = [NSString stringWithUTF8String:targetProc->team_id.data];
+          cd.signingID = [NSString
+              stringWithFormat:@"%@:%@", cd.teamID,
+                               [NSString stringWithUTF8String:targetProc->signing_id.data]];
+        } else if (targetProc->is_platform_binary) {
+          entitlementsFilterTeamID = "platform";
+          cd.signingID = [NSString
+              stringWithFormat:@"platform:%@",
+                               [NSString stringWithUTF8String:targetProc->signing_id.data]];
+        }
+      }
 
-      const uint8_t *buf = targetProc->cdhash;
-      cdhash = [[NSString alloc] initWithFormat:kCDHashFormatString, buf[0], buf[1], buf[2], buf[3],
-                                                buf[4], buf[5], buf[6], buf[7], buf[8], buf[9],
-                                                buf[10], buf[11], buf[12], buf[13], buf[14],
-                                                buf[15], buf[16], buf[17], buf[18], buf[19]];
+      // Only consider the CDHash for processes where the kernel will
+      // refuse invalid pages or kill the process if a page is loaded that
+      // does not match its CodeDirectory slot hash.
+      if (santa::CdhashStrictlyEnforced(targetProc->codesigning_flags)) {
+        static NSString* const kCDHashFormatString = @"%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
+                                                      "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x";
+
+        const uint8_t* buf = targetProc->cdhash;
+        cd.cdhash = [[NSString alloc]
+            initWithFormat:kCDHashFormatString, buf[0], buf[1], buf[2], buf[3], buf[4], buf[5],
+                           buf[6], buf[7], buf[8], buf[9], buf[10], buf[11], buf[12], buf[13],
+                           buf[14], buf[15], buf[16], buf[17], buf[18], buf[19]];
+      }
     }
   }
 
   return [self decisionForFileInfo:fileInfo
       configState:configState
-      cdhash:cdhash
-      fileSHA256:nil
-      certificateSHA256:nil
-      teamID:teamID
-      signingID:signingID
-      platformBinaryState:targetProc->is_platform_binary ? PlatformBinaryState::kRuntimeTrue
-                                                         : PlatformBinaryState::kRuntimeFalse
+      cachedDecision:cd
+      platformBinaryState:pbs
       signingStatusCallback:^SNTSigningStatus {
         uint32_t csFlags = targetProc->codesigning_flags;
         if ((csFlags & CS_SIGNED) == 0) {
@@ -475,7 +747,7 @@ static void UpdateCachedDecisionSigningInfo(
         }
       }
       activationCallback:activationCallback
-      entitlementsFilterCallback:^NSDictionary *(NSDictionary *entitlements) {
+      entitlementsFilterCallback:^NSDictionary*(NSDictionary* entitlements) {
         return entitlementsFilter_->Filter(entitlementsFilterTeamID, entitlements);
       }];
 }
@@ -489,11 +761,11 @@ static void UpdateCachedDecisionSigningInfo(
 ///
 ///  @return @c YES if file is in scope, @c NO otherwise.
 ///
-- (NSString *)fileIsScopeAllowed:(SNTFileInfo *)fi {
+- (NSString*)fileIsScopeAllowed:(SNTFileInfo*)fi {
   if (!fi) return nil;
 
   // Determine if file is within an allowed path
-  NSRegularExpression *re = [[SNTConfigurator configurator] allowedPathRegex];
+  NSRegularExpression* re = [[SNTConfigurator configurator] allowedPathRegex];
   if ([re numberOfMatchesInString:fi.path options:0 range:NSMakeRange(0, fi.path.length)]) {
     return @"Allowed Path Regex";
   }
@@ -506,10 +778,10 @@ static void UpdateCachedDecisionSigningInfo(
   return nil;
 }
 
-- (NSString *)fileIsScopeBlocked:(SNTFileInfo *)fi {
+- (NSString*)fileIsScopeBlocked:(SNTFileInfo*)fi {
   if (!fi) return nil;
 
-  NSRegularExpression *re = [[SNTConfigurator configurator] blockedPathRegex];
+  NSRegularExpression* re = [[SNTConfigurator configurator] blockedPathRegex];
   if ([re numberOfMatchesInString:fi.path options:0 range:NSMakeRange(0, fi.path.length)]) {
     return @"Blocked Path Regex";
   }

@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -27,7 +27,7 @@
 namespace santa {
 class TemporaryMonitorModePeer : public TemporaryMonitorMode {
  public:
-  TemporaryMonitorModePeer(SNTConfigurator *configurator, SNTNotificationQueue *notQueue,
+  TemporaryMonitorModePeer(SNTConfigurator* configurator, SNTNotificationQueue* notQueue,
                            HandleAuditEventBlock block)
       : santa::TemporaryMonitorMode(MakeKey(), configurator, notQueue, block) {}
 
@@ -63,11 +63,11 @@ uint64_t MakeDeadline(uint64_t want) {
 }
 
 - (void)testGetSecondsRemainingFromInitialState {
-  NSURL *unpinnedURL = [NSURL URLWithString:@"https://my.sync.server"];
-  NSURL *pinnedURL = [NSURL URLWithString:@"https://foo.workshop.cloud"];
-  NSURL *pinnedURL2 = [NSURL URLWithString:@"https://bar.workshop.cloud"];
-  NSString *testBootUUID = @"my.boot.uuid";
-  NSString *testSessionUUID = [[NSUUID UUID] UUIDString];
+  NSURL* unpinnedURL = [NSURL URLWithString:@"https://my.sync.server"];
+  NSURL* pinnedURL = [NSURL URLWithString:@"https://foo.workshop.cloud"];
+  NSURL* pinnedURL2 = [NSURL URLWithString:@"https://bar.workshop.cloud"];
+  NSString* testBootUUID = @"my.boot.uuid";
+  NSString* testSessionUUID = [[NSUUID UUID] UUIDString];
   uint64_t wantAtLeastSeconds = 100;
 
   TemporaryMonitorModePeer tmm([SNTConfigurator configurator], self.mockNotQueue,
@@ -75,14 +75,19 @@ uint64_t MakeDeadline(uint64_t want) {
                                    // This space intentionally left blank.
                                });
 
-  NSDictionary *goodTestState = @{
+  NSDictionary* goodTestState = @{
     kStateTempMonitorModeBootUUIDKey : testBootUUID,
     kStateTempMonitorModeDeadlineKey : @(MakeDeadline(wantAtLeastSeconds)),
     kStateTempMonitorModeSavedSyncURLKey : pinnedURL.host,
     kStateTempMonitorModeSessionUUIDKey : testSessionUUID,
   };
 
-  NSMutableDictionary *testState = [goodTestState copy];
+  __block BOOL syncV2Enabled = YES;
+  OCMStub([self.mockConfigurator isSyncV2Enabled]).andDo(^(NSInvocation* inv) {
+    [inv setReturnValue:&syncV2Enabled];
+  });
+
+  NSMutableDictionary* testState = [goodTestState copy];
   XCTAssertGreaterThan(
       tmm.GetSecondsRemainingFromInitialStateLocked(testState, testBootUUID, pinnedURL),
       wantAtLeastSeconds);
@@ -121,11 +126,12 @@ uint64_t MakeDeadline(uint64_t want) {
   testState = [goodTestState mutableCopy];
   XCTAssertEqual(tmm.GetSecondsRemainingFromInitialStateLocked(testState, @"xyz", pinnedURL), 0);
 
-  // Unpinned sync URL
+  // Sync V2 not enabled
+  syncV2Enabled = NO;
   testState = [goodTestState mutableCopy];
   testState[kStateTempMonitorModeSavedSyncURLKey] = unpinnedURL.host;
   OCMExpect([self.mockConfigurator
-      setSyncServerModeTransition:[OCMArg checkWithBlock:^BOOL(SNTModeTransition *mt) {
+      setSyncServerModeTransition:[OCMArg checkWithBlock:^BOOL(SNTModeTransition* mt) {
         return mt.type == SNTModeTransitionTypeRevoke;
       }]]);
   XCTAssertEqual(
@@ -135,7 +141,7 @@ uint64_t MakeDeadline(uint64_t want) {
   testState = [goodTestState mutableCopy];
   testState[kStateTempMonitorModeSavedSyncURLKey] = pinnedURL2.host;
   OCMExpect([self.mockConfigurator
-      setSyncServerModeTransition:[OCMArg checkWithBlock:^BOOL(SNTModeTransition *mt) {
+      setSyncServerModeTransition:[OCMArg checkWithBlock:^BOOL(SNTModeTransition* mt) {
         return mt.type == SNTModeTransitionTypeRevoke;
       }]]);
   XCTAssertEqual(tmm.GetSecondsRemainingFromInitialStateLocked(testState, testBootUUID, pinnedURL),

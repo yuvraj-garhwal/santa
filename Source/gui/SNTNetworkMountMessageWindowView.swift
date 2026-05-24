@@ -1,11 +1,11 @@
 /// Copyright 2023 Google LLC
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -25,6 +25,7 @@ import santa_gui_SNTMessageView
     window: NSWindow,
     event: SNTStoredNetworkMountEvent,
     configBundle: SNTConfigBundle,
+    silenceable: Bool,
     uiStateCallback: ((TimeInterval) -> Void)?
   ) -> NSViewController {
     return NSHostingController(
@@ -32,6 +33,7 @@ import santa_gui_SNTMessageView
         window: window,
         event: event,
         configBundle: configBundle,
+        silenceable: silenceable,
         uiStateCallback: uiStateCallback
       ).fixedSize()
     )
@@ -153,8 +155,8 @@ struct MoreDetailsView: View {
             }
           }
           .buttonStyle(ScalingButtonStyle())
-          .keyboardShortcut(.escape, modifiers: .command)
-          .help("⌘ Esc")
+          .keyboardShortcut(.cancelAction)
+          .help("Esc")
         }
 
         Spacer()
@@ -207,6 +209,7 @@ struct SNTNetworkMountMessageWindowView: View {
   let window: NSWindow?
   let event: SNTStoredNetworkMountEvent?
   let configBundle: SNTConfigBundle
+  let silenceable: Bool
   let uiStateCallback: ((TimeInterval) -> Void)?
 
   @State public var preventFutureNotifications = false
@@ -216,8 +219,13 @@ struct SNTNetworkMountMessageWindowView: View {
     SNTMessageView(getBlockMessage()) {
       Event(e: event, window: window)
 
-      if getEnableNotificationSilences() {
-        SNTNotificationSilenceView(silence: $preventFutureNotifications, period: $preventFutureNotificationPeriod)
+      if configBundle.notificationSilencesEnabled() && silenceable {
+        SNTNotificationSilenceView(
+          silence: $preventFutureNotifications,
+          period: $preventFutureNotificationPeriod,
+          labelBefore: Text("Label before time period picker (mount)"),
+          labelAfter: Text("Label after time period picker (mount)")
+        )
       }
 
       Spacer()
@@ -236,14 +244,6 @@ struct SNTNetworkMountMessageWindowView: View {
       customMessage = message
     }
     return SNTBlockMessage.attributedBlockMessageForNetworkMountEvent(withCustomMessage: customMessage)
-  }
-
-  func getEnableNotificationSilences() -> Bool {
-    var silencesEnabled: Bool = true
-    configBundle.enableNotificationSilences { val in
-      silencesEnabled = val
-    }
-    return silencesEnabled
   }
 
   func dismissButton() {

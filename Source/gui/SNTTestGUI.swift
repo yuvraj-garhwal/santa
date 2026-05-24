@@ -1,5 +1,20 @@
+/// Copyright 2024 North Pole Security, Inc.
+///
+/// Licensed under the Apache License, Version 2.0 (the "License");
+/// you may not use this file except in compliance with the License.
+/// You may obtain a copy of the License at
+///
+///     http://www.apache.org/licenses/LICENSE-2.0
+///
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
+
 import SwiftUI
 
+import santa_common_SNTConfigBundle
 import santa_common_SNTConfigState
 import santa_common_SNTConfigurator
 import santa_common_SNTCommonEnums
@@ -127,6 +142,7 @@ struct BinaryView: View {
   @State var teamID: String = "9X9633G7QW"
   @State var path: String = "/Applications/Malware.app/Contents/MacOS"
   @State var parent: String = "launchd"
+  @State var executingUser: String = NSUserName()
 
   @State var unknownBlockMessage: String = ""
   @State var eventDetailURL: String = "http://sync-server-hostname/blockables/%bundle_or_file_identifier%"
@@ -152,6 +168,7 @@ struct BinaryView: View {
           TextField(text: $teamID, label: { Text(verbatim: "TeamID") })
           TextField(text: $path, label: { Text(verbatim: "Path") })
           TextField(text: $parent, label: { Text(verbatim: "Parent") })
+          TextField(text: $executingUser, label: { Text(verbatim: "Executing User") })
         }
       }
 
@@ -247,7 +264,7 @@ struct BinaryView: View {
         event.parentName = parent
         event.pid = 12345
         event.ppid = 2511
-        event.executingUser = NSUserName()
+        event.executingUser = executingUser
 
         switch dateOverride {
         case .Apr1: Date.overrideDate = Date(timeIntervalSince1970: 1711980915)
@@ -256,15 +273,20 @@ struct BinaryView: View {
         case .Nov25: Date.overrideDate = Date(timeIntervalSince1970: 1732544115)
         }
 
+        // Mirror SNTExecutionController.mm: customURL falls back to the EventDetailURL
+        // config so the Open Event button appears in the harness.
+        let effectiveURL = customURL.isEmpty ? eventDetailURL : customURL
+
         let window = NSWindow()
         ShowWindow(
           SNTBinaryMessageWindowViewFactory.createWith(
             window: window,
             event: event,
             customMsg: customMsg as NSString?,
-            customURL: customURL as NSString?,
+            customURL: effectiveURL.isEmpty ? nil : (effectiveURL as NSString),
             configState: SNTConfigState(config: SNTConfigurator.configurator()),
             bundleProgress: SNTBundleProgress(),
+            silenceable: true,
             uiStateCallback: { interval in print("Silence interval was set to \(interval)") },
             replyCallback: { approved in print("Did user approve execution: \(approved)") }
           ),
@@ -307,6 +329,7 @@ struct DeviceView: View {
   @State private var remountUSBMode: String = "rdonly,noexec"
   @State private var remountUSBBlockMessage: String = ""
   @State private var bannedUSBBlockMessage: String = ""
+  @State private var allowNotificationSilence: Bool = true
   @State private var brandingCompanyName: String = ""
   @State private var brandingCompanyLogo: String = ""
   @State private var brandingCompanyLogoDark: String = ""
@@ -324,6 +347,11 @@ struct DeviceView: View {
           TextField(text: $remountUSBMode, label: { Text("RemountUSBMode (comma-separated)") })
           TextField(text: $remountUSBBlockMessage, label: { Text("RemountUSB Block Message") })
           TextField(text: $bannedUSBBlockMessage, label: { Text("Banned Block Message") })
+          HStack {
+            Toggle(isOn: $allowNotificationSilence) {
+              Text(verbatim: "Allow notification silences")
+            }
+          }
           CommonPropertiesView(
             brandingCompanyName: $brandingCompanyName,
             brandingCompanyLogo: $brandingCompanyLogo,
@@ -353,9 +381,18 @@ struct DeviceView: View {
         }
         SNTConfigurator.overrideConfig(configMap)
 
+        let bundle = SNTConfigBundle()
+        bundle.setValue(NSNumber(value: allowNotificationSilence), forKey: "enableNotificationSilences")
+
         let window = NSWindow()
         ShowWindow(
-          SNTDeviceMessageWindowViewFactory.createWith(window: window, event: event),
+          SNTDeviceMessageWindowViewFactory.createWith(
+            window: window,
+            event: event,
+            configBundle: bundle,
+            silenceable: true,
+            uiStateCallback: { interval in print("Silence interval was set to \(interval)") }
+          ),
           window,
           appearance: appearanceMode
         )

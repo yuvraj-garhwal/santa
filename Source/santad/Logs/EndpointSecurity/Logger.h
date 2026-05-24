@@ -13,8 +13,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__SANTAD__LOGS_ENDPOINTSECURITY_LOGGER_H
-#define SANTA__SANTAD__LOGS_ENDPOINTSECURITY_LOGGER_H
+#ifndef SANTA_SANTAD_LOGS_ENDPOINTSECURITY_LOGGER_H
+#define SANTA_SANTAD_LOGS_ENDPOINTSECURITY_LOGGER_H
 
 #import <Foundation/Foundation.h>
 
@@ -25,70 +25,76 @@
 #import "Source/common/SNTCommonEnums.h"
 #include "Source/common/TelemetryEventMap.h"
 #include "Source/common/Timer.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EndpointSecurityAPI.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EnrichedTypes.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
+#include "Source/common/es/EndpointSecurityAPI.h"
+#include "Source/common/es/EnrichedTypes.h"
+#include "Source/common/es/Message.h"
 #include "Source/santad/Logs/EndpointSecurity/Serializers/Serializer.h"
 #include "Source/santad/Logs/EndpointSecurity/Writers/Writer.h"
 #import "Source/santad/SNTDecisionCache.h"
+#include "Source/santad/SleighLauncher.h"
 
 // Forward declarations
+@class SNDProcessFlows;
 @class SNTExportConfiguration;
 @class SNTStoredExecutionEvent;
-@class SNTSyncdQueue;
+
 namespace santa {
 class LoggerPeer;
-}
+}  // namespace santa
 
 namespace santa {
 
-using GetExportConfigBlock = SNTExportConfiguration * (^)(void);
+using GetExportConfigBlock = SNTExportConfiguration* (^)(void);
 
 class Logger : public Timer<Logger> {
  public:
   enum class ExportLogType {
     kUnknown = 0,
-    kUncompressedStream,
-    kGzipStream,
     kZstdStream,
   };
 
   static std::unique_ptr<Logger> Create(
-      std::shared_ptr<santa::EndpointSecurityAPI> esapi, SNTSyncdQueue *syncd_queue,
+      std::shared_ptr<santa::EndpointSecurityAPI> esapi,
+      std::unique_ptr<santa::SleighLauncher> sleigh_launcher,
       GetExportConfigBlock getExportConfigBlock, TelemetryEvent telemetry_mask,
-      SNTEventLogType log_type, SNTDecisionCache *decision_cache, NSString *event_log_path,
-      NSString *spool_log_path, size_t spool_dir_size_threshold, size_t spool_file_size_threshold,
+      SNTEventLogType log_type, SNTDecisionCache* decision_cache, NSString* event_log_path,
+      NSString* spool_log_path, size_t spool_dir_size_threshold, size_t spool_file_size_threshold,
       uint64_t spool_flush_timeout_ms, uint32_t telemetry_export_seconds,
       uint32_t telemetry_export_timeout_seconds, uint32_t telemetry_export_batch_threshold_size_mb,
       uint32_t telemetry_export_max_files_per_batch);
 
-  Logger(SNTSyncdQueue *syncd_queue, GetExportConfigBlock getExportConfigBlock,
-         TelemetryEvent telemetry_mask, uint32_t telemetry_export_timeout_seconds,
+  Logger(std::unique_ptr<santa::SleighLauncher> sleigh_launcher,
+         GetExportConfigBlock getExportConfigBlock, TelemetryEvent telemetry_mask,
+         uint32_t telemetry_export_timeout_seconds,
          uint32_t telemetry_export_batch_threshold_size_mb,
          uint32_t telemetry_export_max_files_per_batch,
          std::shared_ptr<santa::Serializer> serializer, std::shared_ptr<santa::Writer> writer);
 
   virtual ~Logger() = default;
 
-  Logger(Logger &&) = default;
-  Logger &operator=(Logger &&rhs) = default;
-  Logger(Logger &) = delete;
-  Logger &operator=(Logger &rhs) = delete;
+  Logger(Logger&&) = default;
+  Logger& operator=(Logger&& rhs) = default;
+  Logger(Logger&) = delete;
+  Logger& operator=(Logger& rhs) = delete;
 
   virtual void Log(std::unique_ptr<santa::EnrichedMessage> msg);
 
-  void LogAllowlist(const santa::Message &msg, const std::string_view hash);
+  void LogAllowlist(const santa::Message& msg, const std::string_view hash,
+                    const std::string_view target_path);
 
-  void LogBundleHashingEvents(NSArray<SNTStoredExecutionEvent *> *events);
+  void LogBundleHashingEvents(NSArray<SNTStoredExecutionEvent*>* events);
 
-  void LogDiskAppeared(NSDictionary *props, bool allowed);
-  void LogDiskDisappeared(NSDictionary *props);
+  void LogDiskAppeared(NSDictionary* props, bool allowed);
+  void LogDiskDisappeared(NSDictionary* props);
 
-  virtual void LogFileAccess(const std::string &policy_version, const std::string &policy_name,
-                             const santa::Message &msg,
-                             const santa::EnrichedProcess &enriched_process, size_t target_index,
+  void LogNetworkFlows(SNDProcessFlows* processFlows, struct timespec window_start,
+                       struct timespec window_end);
+
+  virtual void LogFileAccess(const std::string& policy_version, const std::string& policy_name,
+                             const santa::Message& msg,
+                             const santa::EnrichedProcess& enriched_process, size_t target_index,
                              std::optional<santa::EnrichedFile> enriched_event_target,
-                             FileAccessPolicyDecision decision);
+                             FileAccessPolicyDecision decision, int64_t rule_id);
 
   void Flush();
 
@@ -107,9 +113,6 @@ class Logger : public Timer<Logger> {
   void SetMaxFilesPerBatch(uint32_t val);
   void SetTelmetryExportTimeoutSecs(uint32_t val);
 
-  static ExportLogType GetLogType(NSFileHandle *handle, NSString *path);
-  static std::pair<NSString *, NSString *> GetContentTypeAndExtension(ExportLogType log_type);
-
   friend class santa::LoggerPeer;
 
  private:
@@ -122,10 +125,10 @@ class Logger : public Timer<Logger> {
     }
 
     ExportTracker(dispatch_queue_t q) : q_(q) {}
-    ExportTracker(ExportTracker &&) = default;
-    ExportTracker &operator=(ExportTracker &&rhs) = default;
-    ExportTracker(ExportTracker &) = default;
-    ExportTracker &operator=(ExportTracker &rhs) = default;
+    ExportTracker(ExportTracker&&) = default;
+    ExportTracker& operator=(ExportTracker&& rhs) = default;
+    ExportTracker(ExportTracker&) = default;
+    ExportTracker& operator=(ExportTracker& rhs) = default;
 
     /// Track a new key. If the key isn't yet tracked, its value will be set
     /// to false. If the key is already tracked, its value will not be changed.
@@ -161,7 +164,7 @@ class Logger : public Timer<Logger> {
 
   void ExportTelemetrySerialized();
 
-  SNTSyncdQueue *syncd_queue_;
+  std::unique_ptr<santa::SleighLauncher> sleigh_launcher_;
   GetExportConfigBlock get_export_config_block_;
   TelemetryEvent telemetry_mask_;
   std::shared_ptr<santa::Serializer> serializer_;
@@ -175,4 +178,4 @@ class Logger : public Timer<Logger> {
 
 }  // namespace santa
 
-#endif
+#endif  // SANTA_SANTAD_LOGS_ENDPOINTSECURITY_LOGGER_H

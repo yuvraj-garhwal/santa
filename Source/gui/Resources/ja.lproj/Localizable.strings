@@ -1,3 +1,6 @@
+/* Block reason suffix for rules that require a seatbelt sandbox ancestor */
+" (requires running under santactl sandbox)" = "（santactl sandbox下での実行が必要）";
+
 /* Notification message shown when a known app has been unblocked */
 "%@ can now be run" = "%@が実行できるようになった";
 
@@ -34,6 +37,15 @@
 /* No comment provided by engineer. */
 "Binary Path" = "バイナリーパス";
 
+/* Block reason for binary rule match */
+"Binary rule" = "バイナリルール";
+
+/* No comment provided by engineer. */
+"Block Reason" = "ブロック理由";
+
+/* Block reason for blocked path regex match */
+"Blocked path regex" = "ブロックされたパス正規表現";
+
 /* No comment provided by engineer. */
 "Bundle Hash" = "バンドルハッシュ";
 
@@ -42,6 +54,15 @@
 
 /* No comment provided by engineer. */
 "CDHash" = "CDハッシュ";
+
+/* Block reason for CDHash rule match */
+"CDHash rule" = "CDHashルール";
+
+/* Block reason for CEL fallback rule match */
+"CEL fallback rule" = "CELフォールバックルール";
+
+/* Block reason for certificate rule match */
+"Certificate rule" = "証明書ルール";
 
 /* No comment provided by engineer. */
 "Clean Sync" = "クリーン同期";
@@ -86,10 +107,16 @@
 "FS Type" = "ファイルシステム種別";
 
 /* No comment provided by engineer. */
-"Label after time period picker" = "停止します";
+"Label after time period picker (application)" = "停止します";
 
 /* No comment provided by engineer. */
-"Label before time period picker" = "このアプリケーションからの通知を";
+"Label after time period picker (mount)" = "停止します";
+
+/* No comment provided by engineer. */
+"Label before time period picker (application)" = "このアプリケーションからの通知を";
+
+/* No comment provided by engineer. */
+"Label before time period picker (mount)" = "このマウントからの通知を";
 
 /* Label shown before company branding */
 "Managed by:" = "管理者:";
@@ -103,6 +130,9 @@
 /* No comment provided by engineer. */
 "Network Share" = "ネットワーク共有";
 
+/* Block reason when no rule matched in lockdown mode */
+"No matching rule" = "一致するルールなし";
+
 /* Default text for Open button */
 "Open..." = "開く…";
 
@@ -114,6 +144,9 @@
 
 /* No comment provided by engineer. */
 "Path Accessed" = "アクセスされたパス";
+
+/* Block reason when file path exceeds maximum length */
+"Path too long" = "パスが長すぎます";
 
 /* No comment provided by engineer. */
 "Publisher" = "発行者";
@@ -154,6 +187,9 @@
 /* No comment provided by engineer. */
 "Signing ID" = "署名ID";
 
+/* Block reason for Signing ID rule match */
+"Signing ID rule" = "署名IDルール";
+
 /* No comment provided by engineer. */
 "Sync" = "同期";
 
@@ -193,6 +229,9 @@
 /* No comment provided by engineer. */
 "Team ID" = "チームID";
 
+/* Block reason for Team ID rule match */
+"Team ID rule" = "チームIDルール";
+
 /* The default message to show the user when an unknown application is blocked */
 "The following application has been blocked from executing<br />because its trustworthiness cannot be determined" = "次のアプリケーションは信頼性を判断できないため、<br />実行がブロックされました";
 
@@ -202,10 +241,10 @@
 /* The default message to show the user when a program requires TouchID/password */
 "The following application requires authorization before it can be used" = "以下のアプリケーションは、使用前に認証が必要です";
 
-/* The default message to show the user when a USB device is blocked from mounting */
+/* The default message to show the user when a Removable Media (e.g. USB device) is blocked from mounting */
 "The following device has been blocked from mounting" = "次のデバイスのマウントがブロックされました";
 
-/* The default message to show the user when a USB device is remounted with reduced permissions */
+/* The default message to show the user when a Removable Media (e.g. USB device) is remounted with reduced permissions */
 "The following device has been remounted with reduced permissions" = "次のデバイスは権限を制限して再マウントされました";
 
 /* The default message to show the user when a network share mount is blocked */
@@ -214,8 +253,14 @@
 /* No comment provided by engineer. */
 "unknown" = "不明";
 
+/* Block reason when decision state is unrecognized */
+"Unknown" = "不明";
+
 /* No comment provided by engineer. */
 "User" = "ユーザー";
 
 /* No comment provided by engineer. */
 "Version **%@**" = "バージョン **%@**";
+
+/* Version in About view for Lite edition */
+"Version **%@** (Lite)" = "バージョン **%@** (Lite)";

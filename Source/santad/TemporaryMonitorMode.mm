@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -18,21 +18,22 @@
 
 #import "Source/common/MOLXPCConnection.h"
 #include "Source/common/Pinning.h"
+#import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTError.h"
 #import "Source/common/SNTStoredTemporaryMonitorModeAuditEvent.h"
 #import "Source/common/SNTSystemInfo.h"
 #import "Source/common/SNTXPCNotifierInterface.h"
 #include "Source/common/SystemResources.h"
 
-NSString *const kStateTempMonitorModeBootUUIDKey = @"BootUUID";
-NSString *const kStateTempMonitorModeDeadlineKey = @"Deadline";
-NSString *const kStateTempMonitorModeSavedSyncURLKey = @"SyncURL";
-NSString *const kStateTempMonitorModeSessionUUIDKey = @"SessionUUID";
+NSString* const kStateTempMonitorModeBootUUIDKey = @"BootUUID";
+NSString* const kStateTempMonitorModeDeadlineKey = @"Deadline";
+NSString* const kStateTempMonitorModeSavedSyncURLKey = @"SyncURL";
+NSString* const kStateTempMonitorModeSessionUUIDKey = @"SessionUUID";
 
 namespace santa {
 
 std::shared_ptr<TemporaryMonitorMode> TemporaryMonitorMode::Create(
-    SNTConfigurator *configurator, SNTNotificationQueue *notification_queue,
+    SNTConfigurator* configurator, SNTNotificationQueue* notification_queue,
     HandleAuditEventBlock handle_audit_event_block) {
   auto tmm = std::make_shared<TemporaryMonitorMode>(PassKey(), configurator, notification_queue,
                                                     handle_audit_event_block);
@@ -45,8 +46,8 @@ std::shared_ptr<TemporaryMonitorMode> TemporaryMonitorMode::Create(
   return tmm;
 }
 
-TemporaryMonitorMode::TemporaryMonitorMode(PassKey, SNTConfigurator *configurator,
-                                           SNTNotificationQueue *notification_queue,
+TemporaryMonitorMode::TemporaryMonitorMode(PassKey, SNTConfigurator* configurator,
+                                           SNTNotificationQueue* notification_queue,
                                            HandleAuditEventBlock handle_audit_event_block)
     : Timer(kMinTemporaryMonitorModeMinutes, kMaxTemporaryMonitorModeMinutes,
             Timer::OnStart::kWaitOneCycle, "Temporary Monitor Mode",
@@ -56,13 +57,13 @@ TemporaryMonitorMode::TemporaryMonitorMode(PassKey, SNTConfigurator *configurato
       handle_audit_event_block_([handle_audit_event_block copy]),
       deadline_(0) {}
 
-void TemporaryMonitorMode::SetupFromState(PassKey, NSDictionary *tmm) {
+void TemporaryMonitorMode::SetupFromState(PassKey, NSDictionary* tmm) {
   std::weak_ptr<TemporaryMonitorMode> weak_self = weak_from_base<TemporaryMonitorMode>();
   kvo_ = @[ [[SNTKVOManager alloc]
       initWithObject:configurator_
             selector:@selector(syncBaseURL)
                 type:[NSURL class]
-            callback:^(NSURL *oldValue, NSURL *newValue) {
+            callback:^(NSURL* oldValue, NSURL* newValue) {
               if ((!newValue && !oldValue) ||
                   ([newValue.absoluteString isEqualToString:oldValue.absoluteString])) {
                 return;
@@ -75,7 +76,7 @@ void TemporaryMonitorMode::SetupFromState(PassKey, NSDictionary *tmm) {
               }
             }] ];
 
-  absl::MutexLock lock(&lock_);
+  absl::MutexLock lock(lock_);
   uint32_t secs_remaining = static_cast<uint32_t>(
       std::min(GetSecondsRemainingFromInitialStateLocked(tmm, [SNTSystemInfo bootSessionUUID],
                                                          configurator_.syncBaseURL),
@@ -100,7 +101,7 @@ void TemporaryMonitorMode::SetupFromState(PassKey, NSDictionary *tmm) {
 //   3. The current SyncBaseURL must be pinned
 //   4. The saved session UUID must be a valid UUID
 uint64_t TemporaryMonitorMode::GetSecondsRemainingFromInitialStateLocked(
-    NSDictionary *tmm, NSString *currentBootSessionUUID, NSURL *syncURL) {
+    NSDictionary* tmm, NSString* currentBootSessionUUID, NSURL* syncURL) {
   if (![tmm[kStateTempMonitorModeBootUUIDKey] isKindOfClass:[NSString class]] ||
       ![tmm[kStateTempMonitorModeDeadlineKey] isKindOfClass:[NSNumber class]] ||
       ![tmm[kStateTempMonitorModeSavedSyncURLKey] isKindOfClass:[NSString class]] ||
@@ -108,7 +109,7 @@ uint64_t TemporaryMonitorMode::GetSecondsRemainingFromInitialStateLocked(
     return 0;
   }
 
-  NSUUID *saved_uuid = [[NSUUID alloc] initWithUUIDString:tmm[kStateTempMonitorModeSessionUUIDKey]];
+  NSUUID* saved_uuid = [[NSUUID alloc] initWithUUIDString:tmm[kStateTempMonitorModeSessionUUIDKey]];
   if (!saved_uuid) {
     // Invalid config value for saved UUID
     return 0;
@@ -124,14 +125,14 @@ uint64_t TemporaryMonitorMode::GetSecondsRemainingFromInitialStateLocked(
   }
 
   if (![tmm[kStateTempMonitorModeSavedSyncURLKey] isEqualToString:syncURL.host] ||
-      !santa::IsDomainPinned(syncURL)) {
+      !configurator_.isSyncV2Enabled) {
     // SyncBaseURL changed or is not pinned, do not attempt to re-enter Monitor Mode automatically.
     // Revoke the mode transition authorization as well so the machine is no longer eligible.
     RevokeLocked(SNTTemporaryMonitorModeLeaveReasonSyncServerChanged);
     return 0;
   }
 
-  NSNumber *deadline = tmm[kStateTempMonitorModeDeadlineKey];
+  NSNumber* deadline = tmm[kStateTempMonitorModeDeadlineKey];
   if (!deadline) {
     return 0;
   }
@@ -147,22 +148,24 @@ uint64_t TemporaryMonitorMode::GetSecondsRemainingFromInitialStateLocked(
   }
 }
 
-void TemporaryMonitorMode::NewModeTransitionReceived(SNTModeTransition *mode_transition) {
+void TemporaryMonitorMode::NewModeTransitionReceived(SNTModeTransition* mode_transition) {
+  // Persistence of the received mode_transition is the caller's responsibility
+  // (the daemon controller writes it inside a sync-state batch so that all
+  // sync-derived state lands in a single commit). This method handles
+  // enforcement side effects for Revoke and the GUI availability notification,
+  // both of which must run regardless of how persistence was sequenced.
   if (mode_transition.type == SNTModeTransitionTypeRevoke) {
     if (Revoke(SNTTemporaryMonitorModeLeaveReasonRevoked)) {
       LOGI(@"Temporary Monitor Mode session revoked due to policy change.");
     }
-  } else {
-    [configurator_ setSyncServerModeTransition:mode_transition];
   }
 
-  // Notify the GUI about policy availability
   [[notification_queue_.notifierConnection remoteObjectProxy]
-      temporaryMonitorModePolicyAvailable:(mode_transition.type == SNTModeTransitionTypeOnDemand)];
+      temporaryMonitorModePolicyAvailable:Available(nil)];
 }
 
-bool TemporaryMonitorMode::Available(NSError **err) {
-  SNTModeTransition *mode_transition = [configurator_ modeTransition];
+bool TemporaryMonitorMode::Available(NSError** err) {
+  SNTModeTransition* mode_transition = [configurator_ modeTransition];
   if (mode_transition.type != SNTModeTransitionTypeOnDemand) {
     [SNTError populateError:err
                    withCode:SNTErrorCodeTMMNoPolicy
@@ -181,7 +184,7 @@ bool TemporaryMonitorMode::Available(NSError **err) {
     return false;
   }
 
-  if (!santa::IsDomainPinned(configurator_.syncBaseURL)) {
+  if (!configurator_.isSyncV2Enabled) {
     [SNTError populateError:err
                    withCode:SNTErrorCodeTMMInvalidSyncServer
                      format:@"This machine is not configured with a sync "
@@ -191,7 +194,7 @@ bool TemporaryMonitorMode::Available(NSError **err) {
   return true;
 };
 
-uint32_t TemporaryMonitorMode::RequestMinutes(NSNumber *requested_duration, NSError **err) {
+uint32_t TemporaryMonitorMode::RequestMinutes(NSNumber* requested_duration, NSError** err) {
   if (!Available(err)) {
     return 0;
   }
@@ -208,10 +211,10 @@ uint32_t TemporaryMonitorMode::RequestMinutes(NSNumber *requested_duration, NSEr
     return 0;
   }
 
-  SNTModeTransition *mode_transition = [configurator_ modeTransition];
+  SNTModeTransition* mode_transition = [configurator_ modeTransition];
   uint32_t duration_min = [mode_transition getDurationMinutes:requested_duration];
 
-  absl::MutexLock lock(&lock_);
+  absl::MutexLock lock(lock_);
   SNTTemporaryMonitorModeEnterReason reason;
   if (BeginLocked(duration_min * 60, true)) {
     reason = SNTTemporaryMonitorModeEnterReasonOnDemand;
@@ -227,7 +230,7 @@ uint32_t TemporaryMonitorMode::RequestMinutes(NSNumber *requested_duration, NSEr
 }
 
 std::optional<uint64_t> TemporaryMonitorMode::SecondsRemaining() const {
-  absl::ReaderMutexLock lock(&lock_);
+  absl::ReaderMutexLock lock(lock_);
   if (IsStarted()) {
     return SecondsRemaining(deadline_);
   } else {
@@ -268,7 +271,7 @@ bool TemporaryMonitorMode::BeginLocked(uint32_t seconds, bool gen_uuid_on_start)
 }
 
 bool TemporaryMonitorMode::Cancel() {
-  absl::MutexLock lock(&lock_);
+  absl::MutexLock lock(lock_);
   if (EndLocked()) {
     handle_audit_event_block_([[SNTStoredTemporaryMonitorModeLeaveAuditEvent alloc]
         initWithUUID:[current_uuid_ UUIDString]
@@ -281,12 +284,19 @@ bool TemporaryMonitorMode::Cancel() {
 }
 
 bool TemporaryMonitorMode::Revoke(SNTTemporaryMonitorModeLeaveReason reason) {
-  absl::MutexLock lock(&lock_);
+  absl::MutexLock lock(lock_);
   return RevokeLocked(reason);
 }
 
 bool TemporaryMonitorMode::RevokeLocked(SNTTemporaryMonitorModeLeaveReason reason) {
-  [configurator_ setSyncServerModeTransition:[[SNTModeTransition alloc] initRevocation]];
+  // Skip the persistence write if the current effective transition is already
+  // a revoke. On the sync-update path the daemon controller writes the revoke
+  // inside its batch, so this would otherwise produce a second `syncState`
+  // KVO fire. On all other Revoke entry points (sync URL change, etc.) the
+  // current transition will not be a revoke and this writes as before.
+  if ([configurator_ modeTransition].type != SNTModeTransitionTypeRevoke) {
+    [configurator_ setSyncServerModeTransition:[[SNTModeTransition alloc] initRevocation]];
+  }
   if (EndLocked()) {
     handle_audit_event_block_([[SNTStoredTemporaryMonitorModeLeaveAuditEvent alloc]
         initWithUUID:[current_uuid_ UUIDString]
@@ -309,7 +319,7 @@ bool TemporaryMonitorMode::EndLocked() {
 }
 
 bool TemporaryMonitorMode::OnTimer() {
-  absl::MutexLock lock(&lock_);
+  absl::MutexLock lock(lock_);
   [configurator_ leaveTemporaryMonitorMode];
   [[notification_queue_.notifierConnection remoteObjectProxy] leaveTemporaryMonitorMode];
 

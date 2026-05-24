@@ -18,15 +18,18 @@
 #include <pwd.h>
 
 #include "Source/common/AuditUtilities.h"
+#include "Source/common/BranchPrediction.h"
 #import "Source/common/MOLCertificate.h"
 #import "Source/common/MOLCodesignChecker.h"
 #import "Source/common/SNTBlockMessage.h"
-#include "Source/common/SNTStoredFileAccessEvent.h"
+#import "Source/common/SNTFileInfo.h"
+#import "Source/common/SNTLogging.h"
+#import "Source/common/SNTStoredFileAccessEvent.h"
 #include "Source/common/String.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EnrichedTypes.h"
+#include "Source/common/es/EnrichedTypes.h"
 
 // Terminal value that will never match a valid cert hash.
-NSString *const kBadCertHash = @"BAD_CERT_HASH";
+NSString* const kBadCertHash = @"BAD_CERT_HASH";
 
 namespace santa {
 
@@ -37,6 +40,13 @@ namespace santa {
 // reads or deduplicate TTY messages.
 static constexpr size_t kNumProcesses = 2048;
 static constexpr size_t kPerProcessSetCapacity = 128;
+
+// Files larger than this threshold are not hashed on the AUTH path; the
+// rehydrate is dispatched async so future events pick up the populated
+// decision cache entry. SHA-256 throughput on Apple silicon is roughly
+// 500 MiB/s, so 32 MiB hashes in ~60-70ms — comfortably within the ES
+// auth-deadline budget.
+static constexpr off_t kMaxSyncRehydrateBytes = 32 * 1024 * 1024;
 
 static constexpr uint32_t kOpenFlagsIndicatingWrite = FWRITE | O_APPEND | O_TRUNC;
 
@@ -62,7 +72,7 @@ FileAccessPolicyDecision ApplyOverrideToDecision(FileAccessPolicyDecision decisi
 
     // If the override action is to disable policy, return a decision that will
     // be treated as if no policy applied to the operation.
-    case SNTOverrideFileAccessActionDiable: return FileAccessPolicyDecision::kNoPolicy;
+    case SNTOverrideFileAccessActionDisable: return FileAccessPolicyDecision::kNoPolicy;
 
     default:
       // This is a programming error. Bail.
@@ -81,12 +91,12 @@ bool ShouldLogDecision(FileAccessPolicyDecision decision) {
   }
 }
 
-static inline bool ShouldShowUIForPolicy(const std::shared_ptr<WatchItemPolicyBase> &policy) {
+static inline bool ShouldShowUIForPolicy(const std::shared_ptr<WatchItemPolicyBase>& policy) {
   return !policy->silent;
 }
 
-static inline bool ShouldMessageTTYForPolicy(const std::shared_ptr<WatchItemPolicyBase> &policy,
-                                             const Message &msg) {
+static inline bool ShouldMessageTTYForPolicy(const std::shared_ptr<WatchItemPolicyBase>& policy,
+                                             const Message& msg) {
   if (policy->silent_tty || !TTYWriter::CanWrite(msg->process)) {
     return false;
   }
@@ -118,7 +128,7 @@ es_auth_result_t CombinePolicyResults(es_auth_result_t result1, es_auth_result_t
 }
 
 FAAPolicyProcessor::FAAPolicyProcessor(
-    SNTDecisionCache *decision_cache, std::shared_ptr<Enricher> enricher,
+    SNTDecisionCache* decision_cache, std::shared_ptr<Enricher> enricher,
     std::shared_ptr<Logger> logger, std::shared_ptr<TTYWriter> tty_writer,
     std::shared_ptr<Metrics> metrics, uint32_t rate_limit_logs_per_sec,
     uint32_t rate_limit_window_size_sec,
@@ -144,41 +154,72 @@ void FAAPolicyProcessor::ModifyRateLimiterSettings(uint32_t logs_per_sec,
   rate_limiter_.ModifySettings(logs_per_sec, window_size_sec);
 }
 
-NSString *FAAPolicyProcessor::GetCertificateHash(const es_file_t *es_file) {
-  // First see if we've already cached this value
+NSString* FAAPolicyProcessor::GetCertificateHash(const es_file_t* es_file) {
   SantaVnode vnodeID = SantaVnode::VnodeForFile(es_file);
-  NSString *result = cert_hash_cache_.get(vnodeID);
-  if (result) {
-    return result;
+
+  // 1. FAA-local cache is the fastest path. Earns its keep when SNTDecisionCache
+  //    was wiped between events but cert_hash_cache_ persists, and as a
+  //    short-circuit guard that avoids any cache lookup after the first.
+  NSString* cached = cert_hash_cache_.get(vnodeID);
+  if (cached) return cached;
+
+  // 2. Decision cache is canonical. Prime cert_hash_cache_ on hit so the
+  //    next event for this vnode goes straight to step 1 above.
+  SNTCachedDecision* cd = [decision_cache_ cachedDecisionForFile:es_file->stat];
+  if (cd.certSHA256.length) {
+    cert_hash_cache_.set(vnodeID, cd.certSHA256);
+    return cd.certSHA256;
   }
 
-  // If this wasn't already cached, try finding a cached SNTCachedDecision
-  SNTCachedDecision *cd = [decision_cache_ cachedDecisionForFile:es_file->stat];
-  if (cd) {
-    // There was an existing cached decision, use its cert hash
-    result = cd.certSHA256;
+  // 3. Rehydrate (subject to size cap). Populates SNTDecisionCache so the
+  //    log-path lookup can hit without redoing the work.
+  NSError* err;
+  SNTFileInfo* fi = [[SNTFileInfo alloc] initWithEndpointSecurityFile:es_file error:&err];
+  if (fi) {
+    if (fi.fileSize <= kMaxSyncRehydrateBytes) {
+      SNTCachedDecision* rehydrated = [decision_cache_ rehydrateAndCacheDecisionForFileInfo:fi];
+      if (rehydrated.certSHA256.length) {
+        cert_hash_cache_.set(vnodeID, rehydrated.certSHA256);
+        return rehydrated.certSHA256;
+      }
+      if (rehydrated) {
+        // Rehydrate succeeded but produced no cert info — the binary is
+        // unsigned (or has broken codesigning). A fresh MOLCodesignChecker
+        // on the same file would return the same empty answer, so short-
+        // circuit with the terminal sentinel.
+        cert_hash_cache_.set(vnodeID, kBadCertHash);
+        return kBadCertHash;
+      }
+    } else {
+      // File is too large to hash synchronously; kick off async rehydrate
+      // to warm SNTDecisionCache for future events. We still need the cert
+      // hash right now, so fall through to step 4 for a MOLCodesignChecker
+      // lookup on this thread.
+      [decision_cache_ asyncRehydrateAndCacheDecisionForFileInfo:fi];
+    }
   } else {
-    // If the cached decision didn't exist, try a manual lookup
-    MOLCodesignChecker *csInfo =
-        [[MOLCodesignChecker alloc] initWithBinaryPath:@(es_file->path.data)];
-    result = csInfo.leafCertificate.SHA256;
+    LOGD(@"FAA GetCertificateHash: SNTFileInfo init failed for %s: %@", es_file->path.data,
+         err.localizedDescription);
   }
+
+  // 4. Fallback: fresh codesign. Reached when: file is too big to sync-rehydrate
+  //    (async path), or SNTFileInfo init failed (bad path / non-regular file).
+  //    The "rehydrate produced no cert info" case is handled above to avoid a
+  //    redundant codesign trip.
+  MOLCodesignChecker* csInfo =
+      [[MOLCodesignChecker alloc] initWithBinaryPath:@(es_file->path.data)];
+  NSString* result = csInfo.leafCertificate.SHA256;
   if (!result.length) {
-    // If result is still nil, there isn't much recourse... We will
-    // assume that this error isn't transient and set a terminal value
-    // in the cache to prevent continuous attempts to lookup cert hash.
     result = kBadCertHash;
   }
-  // Finally, add the result to the cache to prevent future lookups
   cert_hash_cache_.set(vnodeID, result);
-
   return result;
 }
 
 /// An `es_process_t` must match all criteria within the given
 /// WatchItemProcess to be considered a match.
-bool FAAPolicyProcessor::PolicyMatchesProcess(const WatchItemProcess &policy_proc,
-                                              const es_process_t *es_proc) {
+bool FAAPolicyProcessor::PolicyMatchesProcess(const WatchItemProcess& policy_proc,
+                                              const es_process_t* es_proc) {
   // Note: Intentionally not checking `CS_VALID` here - this check must happen
   // outside of this method. This method is used to individually check each
   // configured process exception while the check for a valid code signature
@@ -241,7 +282,7 @@ bool FAAPolicyProcessor::PolicyMatchesProcess(const WatchItemProcess &policy_pro
 
     // Check if the instigating process has an allowed certificate hash
     if (!policy_proc.certificate_sha256.empty()) {
-      NSString *result = GetCertificateHash(es_proc->executable);
+      NSString* result = GetCertificateHash(es_proc->executable);
       if (!result || policy_proc.certificate_sha256 != [result UTF8String]) {
         return false;
       }
@@ -264,12 +305,12 @@ bool FAAPolicyProcessor::PolicyMatchesProcess(const WatchItemProcess &policy_pro
   return true;
 }
 
-SNTCachedDecision *FAAPolicyProcessor::GetCachedDecision(const struct stat &stat_buf) {
+SNTCachedDecision* FAAPolicyProcessor::GetCachedDecision(const struct stat& stat_buf) {
   return [decision_cache_ cachedDecisionForFile:stat_buf];
 }
 
 bool FAAPolicyProcessor::PolicyAllowsReadsForTarget(
-    const Message &msg, const Message::PathTarget &target,
+    const Message& msg, const Message::PathTarget& target,
     const std::shared_ptr<WatchItemPolicyBase> policy) {
   // All special cases currently require the option "allow_read_access" is set
   if (!policy->allow_read_access) {
@@ -309,7 +350,7 @@ bool FAAPolicyProcessor::PolicyAllowsReadsForTarget(
 }
 
 FileAccessPolicyDecision FAAPolicyProcessor::ApplyPolicy(
-    const Message &msg, const Message::PathTarget &target,
+    const Message& msg, const Message::PathTarget& target,
     const std::optional<std::shared_ptr<WatchItemPolicyBase>> optional_policy,
     CheckIfPolicyMatchesBlock check_if_policy_matches_block) {
   if (!optional_policy.has_value()) {
@@ -362,16 +403,24 @@ FileAccessPolicyDecision FAAPolicyProcessor::ApplyPolicy(
   return decision;
 }
 
-void FAAPolicyProcessor::LogTelemetry(const WatchItemPolicyBase &policy, const Message &msg,
+void FAAPolicyProcessor::LogTelemetry(const WatchItemPolicyBase& policy, const Message& msg,
                                       size_t target_index, FileAccessPolicyDecision decision) {
   RateLimiter::Decision rate_limit_decision = rate_limiter_.Decide(msg->mach_time);
-  metrics_->SetFileAccessEventMetrics(policy.version, policy.name,
-                                      (rate_limit_decision == RateLimiter::Decision::kAllowed)
-                                          ? FileAccessMetricStatus::kOK
-                                          : FileAccessMetricStatus::kBlockedUser,
-                                      msg->event_type, decision);
+  if (likely(metrics_)) {
+    metrics_->SetFileAccessEventMetrics(policy.version, policy.name,
+                                        (rate_limit_decision == RateLimiter::Decision::kAllowed)
+                                            ? FileAccessMetricStatus::kOK
+                                            : FileAccessMetricStatus::kBlockedUser,
+                                        msg->event_type, decision);
+  }
 
   if (rate_limit_decision != RateLimiter::Decision::kAllowed) {
+    return;
+  }
+
+  // enricher_ and logger_ are null only in unit tests; skip telemetry rather
+  // than crash. Production callers always inject both.
+  if (unlikely(!enricher_ || !logger_)) {
     return;
   }
 
@@ -379,37 +428,39 @@ void FAAPolicyProcessor::LogTelemetry(const WatchItemPolicyBase &policy, const M
   // they have proper lifetimes.
   std::string policy_name_copy = policy.name;
   std::string policy_version_copy = policy.version;
+  int64_t rule_id = policy.rule_id;
   __block Message msg_copy(msg);
 
   dispatch_async(queue_, ^{
     Message moved_in_msg = std::move(msg_copy);
-    const Message::PathTarget &target = moved_in_msg.PathTargetAtIndex(target_index);
+    const Message::PathTarget& target = moved_in_msg.PathTargetAtIndex(target_index);
     EnrichedProcess enriched_proc =
         enricher_->Enrich(*moved_in_msg->process, EnrichOptions::kLocalOnly);
     std::optional<santa::EnrichedFile> enriched_event_target =
         enricher_->Enrich(target.unsafe_file, EnrichOptions::kLocalOnly);
     logger_->LogFileAccess(policy_version_copy, policy_name_copy, std::move(moved_in_msg),
-                           enriched_proc, target_index, std::move(enriched_event_target), decision);
+                           enriched_proc, target_index, std::move(enriched_event_target), decision,
+                           rule_id);
   });
 }
 
-bool FAAPolicyProcessor::HaveMessagedTTYForPolicy(const WatchItemPolicyBase &policy,
-                                                  const Message &msg) {
+bool FAAPolicyProcessor::HaveMessagedTTYForPolicy(const WatchItemPolicyBase& policy,
+                                                  const Message& msg) {
   return !tty_message_cache_.Set(PidPidversion(msg->process->audit_token),
                                  {policy.version, policy.name});
 }
 
-void FAAPolicyProcessor::LogTTY(SNTStoredFileAccessEvent *event, URLTextPair link_info,
-                                const Message &msg, const WatchItemPolicyBase &policy) {
+void FAAPolicyProcessor::LogTTY(SNTStoredFileAccessEvent* event, URLTextPair link_info,
+                                const Message& msg, const WatchItemPolicyBase& policy) {
   if (HaveMessagedTTYForPolicy(policy, msg)) {
     return;
   }
 
-  NSAttributedString *attrStr = [SNTBlockMessage
+  NSAttributedString* attrStr = [SNTBlockMessage
       attributedBlockMessageForFileAccessEvent:event
                                  customMessage:OptionalStringToNSString(policy.custom_message)];
 
-  NSMutableString *blockMsg = [NSMutableString stringWithCapacity:1024];
+  NSMutableString* blockMsg = [NSMutableString stringWithCapacity:1024];
   // Escape sequences `\033[1m` and `\033[0m` begin/end bold lettering
   [blockMsg appendFormat:@"\n\033[1mSanta\033[0m\n\n%@\n\n", attrStr.string];
   [blockMsg appendFormat:@"\033[1mAccessed Path:\033[0m %@\n"
@@ -423,21 +474,28 @@ void FAAPolicyProcessor::LogTTY(SNTStoredFileAccessEvent *event, URLTextPair lin
                          event.process.filePath, event.process.fileSHA256,
                          StringToNSString(msg.ParentProcessName())];
 
-  NSURL *detailURL = [SNTBlockMessage eventDetailURLForFileAccessEvent:event
+  NSURL* detailURL = [SNTBlockMessage eventDetailURLForFileAccessEvent:event
                                                              customURL:link_info.first];
   if (detailURL) {
-    [blockMsg appendFormat:@"More info:\n%@\n\n", detailURL.absoluteString];
+    [blockMsg appendFormat:@"More info:\n%@\n", detailURL.absoluteString];
   }
 
-  tty_writer_->Write(msg->process, blockMsg);
+  tty_writer_->WriteWithoutSignal(msg->process, blockMsg);
 }
 
 FileAccessPolicyDecision FAAPolicyProcessor::ProcessTargetAndPolicy(
-    const Message &msg, const TargetPolicyPair &target_policy_pair,
+    const Message& msg, const TargetPolicyPair& target_policy_pair,
     CheckIfPolicyMatchesBlock check_if_policy_matches_block,
     SNTFileAccessDeniedBlock file_access_denied_block,
     SNTOverrideFileAccessAction override_action) {
-  const Message::PathTarget &target = msg.PathTargetAtIndex(target_policy_pair.first);
+  const Message::PathTarget& target = msg.PathTargetAtIndex(target_policy_pair.first);
+
+  if (target.truncated) {
+    LOGW(@"FAA: truncated path target on event=%d, pid=%d, proc=%s", msg->event_type,
+         audit_token_to_pid(msg->process->audit_token), msg->process->executable->path.data);
+    return ApplyOverrideToDecision(FileAccessPolicyDecision::kDenied, override_action);
+  }
+
   const std::optional<std::shared_ptr<WatchItemPolicyBase>> optional_policy =
       target_policy_pair.second;
   FileAccessPolicyDecision decision = ApplyOverrideToDecision(
@@ -450,21 +508,41 @@ FileAccessPolicyDecision FAAPolicyProcessor::ProcessTargetAndPolicy(
 
     LogTelemetry(*policy, msg, target_policy_pair.first, decision);
 
-    SNTCachedDecision *cd = GetCachedDecision(msg->process->executable->stat);
-    SNTStoredFileAccessEvent *event = [[SNTStoredFileAccessEvent alloc] init];
+    SNTCachedDecision* cd = GetCachedDecision(msg->process->executable->stat);
+    if (unlikely(!cd.sha256)) {
+      NSError* err;
+      SNTFileInfo* fi = [[SNTFileInfo alloc] initWithEndpointSecurityFile:msg->process->executable
+                                                                    error:&err];
+      if (fi) {
+        if (fi.fileSize <= kMaxSyncRehydrateBytes) {
+          SNTCachedDecision* rehydrated = [decision_cache_ rehydrateAndCacheDecisionForFileInfo:fi];
+          if (rehydrated) cd = rehydrated;
+        } else {
+          [decision_cache_ asyncRehydrateAndCacheDecisionForFileInfo:fi];
+        }
+      } else {
+        LOGD(@"FAA rehydrate: SNTFileInfo init failed for %s: %@",
+             msg->process->executable->path.data, err.localizedDescription);
+      }
+    }
+    SNTStoredFileAccessEvent* event = [[SNTStoredFileAccessEvent alloc] init];
 
-    event.accessedPath = StringToNSString(target.path);
+    event.accessedPath = StringToNSString(target.Path());
     event.ruleVersion = StringToNSString(policy->version);
     event.ruleName = StringToNSString(policy->name);
+    event.ruleId = policy->rule_id;
     event.decision = decision;
     event.process.fileSHA256 = cd.sha256 ?: @"<unknown sha>";
     event.process.filePath = StringToNSString(msg->process->executable->path.data);
-    event.process.teamID = cd.teamID ?: @"<unknown team id>";
-    event.process.signingID = cd.signingID ?: @"<unknown signing id>";
-    event.process.cdhash = cd.cdhash ?: @"<unknown CDHash>";
+    event.process.teamID = StringTokenToNSString(msg->process->team_id);
+    event.process.signingID = StringTokenToNSString(msg->process->signing_id);
+    event.process.cdhash =
+        (msg->process->codesigning_flags & CS_SIGNED)
+            ? StringToNSString(BufToHexString(msg->process->cdhash, sizeof(msg->process->cdhash)))
+            : nil;
     event.process.pid = @(audit_token_to_pid(msg->process->audit_token));
     event.process.signingChain = cd.certChain;
-    struct passwd *user = getpwuid(audit_token_to_ruid(msg->process->audit_token));
+    struct passwd* user = getpwuid(audit_token_to_ruid(msg->process->audit_token));
     if (user) event.process.executingUser = @(user->pw_name);
     event.process.parent = [[SNTStoredFileAccessProcess alloc] init];
     event.process.parent.pid = @(audit_token_to_pid(msg->process->parent_audit_token));
@@ -494,21 +572,21 @@ FileAccessPolicyDecision FAAPolicyProcessor::ProcessTargetAndPolicy(
   return decision;
 }
 
-static inline FAAPolicyProcessor::ReadsCacheKey MakeReadsCacheKey(const audit_token_t &tok,
+static inline FAAPolicyProcessor::ReadsCacheKey MakeReadsCacheKey(const audit_token_t& tok,
                                                                   FAAClientType client_type) {
   return {Pid(tok), Pidversion(tok), client_type};
 }
 
 FAAPolicyProcessor::ESResult FAAPolicyProcessor::ProcessMessage(
-    const Message &msg, std::vector<TargetPolicyPair> target_policy_pairs,
+    const Message& msg, std::vector<TargetPolicyPair> target_policy_pairs,
     CheckIfPolicyMatchesBlock check_if_policy_matches_block,
     SNTFileAccessDeniedBlock file_access_denied_block, SNTOverrideFileAccessAction overrideAction,
     FAAClientType client_type) {
   es_auth_result_t policy_result = ES_AUTH_RESULT_ALLOW;
   bool cacheable = true;
 
-  for (const TargetPolicyPair &target_policy_pair : target_policy_pairs) {
-    const Message::PathTarget &path_target = msg.PathTargetAtIndex(target_policy_pair.first);
+  for (const TargetPolicyPair& target_policy_pair : target_policy_pairs) {
+    const Message::PathTarget& path_target = msg.PathTargetAtIndex(target_policy_pair.first);
     FileAccessPolicyDecision decision =
         ProcessTargetAndPolicy(msg, target_policy_pair, check_if_policy_matches_block,
                                file_access_denied_block, overrideAction);
@@ -520,9 +598,9 @@ FAAPolicyProcessor::ESResult FAAPolicyProcessor::ProcessMessage(
     // Note: As long as a policy allows read access, the caller's read cache can be updated
     // regardless of the RuleType of the policy.
     if (decision != FileAccessPolicyDecision::kNoPolicy &&
-        decision != FileAccessPolicyDecision::kDeniedInvalidSignature && path_target.is_readable &&
-        path_target.unsafe_file && target_policy_pair.second.has_value() &&
-        (*target_policy_pair.second)->allow_read_access) {
+        decision != FileAccessPolicyDecision::kDeniedInvalidSignature && !path_target.truncated &&
+        path_target.is_readable && path_target.unsafe_file &&
+        target_policy_pair.second.has_value() && (*target_policy_pair.second)->allow_read_access) {
       reads_cache_.Set(MakeReadsCacheKey(msg->process->audit_token, client_type),
                        std::pair<dev_t, ino_t>({path_target.unsafe_file->stat.st_dev,
                                                 path_target.unsafe_file->stat.st_ino}));
@@ -544,13 +622,18 @@ FAAPolicyProcessor::ESResult FAAPolicyProcessor::ProcessMessage(
 }
 
 std::optional<FAAPolicyProcessor::ESResult> FAAPolicyProcessor::ImmediateResponse(
-    const Message &msg, FAAClientType client_type) {
+    const Message& msg, FAAClientType client_type) {
   // Note: Some other events have readable targets, but only events where all
   // targets can be determined to be readable can be considered. E.g., for
   // clone, the destination must still be evaluated so the reads_cache_ is not
   // consulted.
+  // Truncated paths must skip this fast path so they reach the truncation
+  // branch in ProcessTargetAndPolicy and fail closed per the configured
+  // override action. This mirrors the !path_target.truncated guard on the
+  // cache update in ProcessMessage.
   if (msg->event_type == ES_EVENT_TYPE_AUTH_OPEN &&
       !(msg->event.open.fflag & kOpenFlagsIndicatingWrite) &&
+      !msg->event.open.file->path_truncated &&
       reads_cache_.Contains(MakeReadsCacheKey(msg->process->audit_token, client_type),
                             std::pair<dev_t, ino_t>{msg->event.open.file->stat.st_dev,
                                                     msg->event.open.file->stat.st_ino})) {
@@ -559,7 +642,7 @@ std::optional<FAAPolicyProcessor::ESResult> FAAPolicyProcessor::ImmediateRespons
   return std::nullopt;
 }
 
-void FAAPolicyProcessor::NotifyExit(const audit_token_t &tok, FAAClientType client_type) {
+void FAAPolicyProcessor::NotifyExit(const audit_token_t& tok, FAAClientType client_type) {
   reads_cache_.Remove(MakeReadsCacheKey(tok, client_type));
   tty_message_cache_.Remove(PidPidversion(tok));
 }

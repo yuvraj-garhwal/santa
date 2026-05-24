@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -19,8 +19,8 @@
 #include <memory>
 
 #include "Source/common/TestUtils.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/santad/Logs/EndpointSecurity/Serializers/Utilities.h"
 
 using santa::GetAllowListTargetFile;
@@ -45,7 +45,7 @@ using santa::MountFromName;
   {
     esMsg.event.close.target = &closeTargetFile;
     Message msg(mockESApi, &esMsg);
-    es_file_t *target = GetAllowListTargetFile(msg);
+    es_file_t* target = GetAllowListTargetFile(msg);
     XCTAssertEqual(target, &closeTargetFile);
   }
 
@@ -53,8 +53,17 @@ using santa::MountFromName;
     esMsg.event_type = ES_EVENT_TYPE_NOTIFY_RENAME;
     esMsg.event.rename.source = &renameSourceFile;
     Message msg(mockESApi, &esMsg);
-    es_file_t *target = GetAllowListTargetFile(msg);
+    es_file_t* target = GetAllowListTargetFile(msg);
     XCTAssertEqual(target, &renameSourceFile);
+  }
+
+  {
+    es_file_t cloneSourceFile = MakeESFile("clone_source");
+    esMsg.event_type = ES_EVENT_TYPE_NOTIFY_CLONE;
+    esMsg.event.clone.source = &cloneSourceFile;
+    Message msg(mockESApi, &esMsg);
+    es_file_t* target = GetAllowListTargetFile(msg);
+    XCTAssertEqual(target, &cloneSourceFile);
   }
 
   {

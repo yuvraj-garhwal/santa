@@ -1,16 +1,17 @@
 /// Copyright 2022 Google Inc. All rights reserved.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #include "Source/santad/Logs/EndpointSecurity/Serializers/Serializer.h"
 
@@ -23,10 +24,11 @@
 #import "Source/common/SNTSystemInfo.h"
 #import "Source/common/String.h"
 #import "Source/santad/SNTDecisionCache.h"
+#import "src/santanetd/SNDProcessFlows.h"
 
 namespace santa {
 
-Serializer::Serializer(SNTDecisionCache *decision_cache) : decision_cache_(decision_cache) {
+Serializer::Serializer(SNTDecisionCache* decision_cache) : decision_cache_(decision_cache) {
   machine_id_ = std::make_shared<std::string>("");
   saved_machine_id_ = machine_id_;
 
@@ -41,7 +43,7 @@ void Serializer::UpdateMachineID() {
   bool should_enable = [[SNTConfigurator configurator] enableMachineIDDecoration];
 
   if (should_enable) {
-    NSString *configured_machine_id = [[SNTConfigurator configurator] machineID] ?: @"";
+    NSString* configured_machine_id = [[SNTConfigurator configurator] machineID] ?: @"";
     auto new_machine_id = std::make_shared<std::string>([configured_machine_id UTF8String]);
 
     // Atomically update the shared_ptr - relaxed ordering is sufficient
@@ -66,8 +68,8 @@ std::shared_ptr<std::string> Serializer::MachineID() const {
   return std::atomic_load_explicit(&machine_id_, std::memory_order_relaxed);
 }
 
-std::vector<uint8_t> Serializer::SerializeMessageTemplate(const santa::EnrichedExec &msg) {
-  SNTCachedDecision *cd;
+std::vector<uint8_t> Serializer::SerializeMessageTemplate(const santa::EnrichedExec& msg) {
+  SNTCachedDecision* cd;
   if (msg->action_type == ES_ACTION_TYPE_NOTIFY &&
       msg->action.notify.result.auth == ES_AUTH_RESULT_ALLOW) {
     // For allowed execs, cached decision timestamps must be updated
@@ -80,9 +82,10 @@ std::vector<uint8_t> Serializer::SerializeMessageTemplate(const santa::EnrichedE
 }
 
 std::vector<uint8_t> Serializer::SerializeFileAccess(
-    const std::string &policy_version, const std::string &policy_name, const santa::Message &msg,
-    const santa::EnrichedProcess &enriched_process, size_t target_index,
-    std::optional<santa::EnrichedFile> enriched_event_target, FileAccessPolicyDecision decision) {
+    const std::string& policy_version, const std::string& policy_name, const santa::Message& msg,
+    const santa::EnrichedProcess& enriched_process, size_t target_index,
+    std::optional<santa::EnrichedFile> enriched_event_target, FileAccessPolicyDecision decision,
+    int64_t rule_id) {
   // Operations are identified by:
   //   Boot Session UUID + Pid + Pidversion + Mach Time + Thread Id
   // Together, these attributes allow the same Operation ID to be computed by
@@ -106,7 +109,16 @@ std::vector<uint8_t> Serializer::SerializeFileAccess(
   state.Update(&operation_id_data, sizeof(operation_id_data));
 
   return SerializeFileAccess(policy_version, policy_name, msg, enriched_process, target_index,
-                             std::move(enriched_event_target), decision, state.HexDigest());
+                             std::move(enriched_event_target), decision, state.HexDigest(),
+                             rule_id);
+}
+
+std::vector<uint8_t> Serializer::SerializeNetworkFlows(SNDProcessFlows* processFlows,
+                                                       struct timespec window_start,
+                                                       struct timespec window_end) {
+  return SerializeNetworkFlows(
+      processFlows, window_start, window_end,
+      [decision_cache_ cachedDecisionForVnode:[processFlows.processInfo vnode]]);
 }
 
 };  // namespace santa

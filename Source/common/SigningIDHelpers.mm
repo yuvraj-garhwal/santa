@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -17,18 +17,29 @@
 #import "Source/common/MOLCodesignChecker.h"
 #import "Source/common/SNTLogging.h"
 
-NSString *FormatSigningID(MOLCodesignChecker *csc) {
-  if (!csc.signingID.length) {
+NSString* FormatSigningID(NSString* signingID, NSString* teamID, BOOL isPlatformBinary) {
+  if (!signingID.length) {
     return nil;
   }
 
-  if (!csc.teamID.length) {
-    if (csc.platformBinary) {
-      return [NSString stringWithFormat:@"%@:%@", @"platform", csc.signingID];
+  if (!teamID.length) {
+    if (isPlatformBinary) {
+      return [NSString stringWithFormat:@"%@:%@", @"platform", signingID];
     } else {
       return nil;
     }
   }
 
-  return [NSString stringWithFormat:@"%@:%@", csc.teamID, csc.signingID];
+  return [NSString stringWithFormat:@"%@:%@", teamID, signingID];
+}
+
+NSString* FormatSigningID(MOLCodesignChecker* csc) {
+  return FormatSigningID(csc.signingID, csc.teamID, csc.platformBinary);
+}
+
+NSString* FormatBundleID(NSString* bundleID, NSString* teamID, BOOL isPlatformBinary) {
+  if (!bundleID.length) return nil;
+  if (isPlatformBinary) return [NSString stringWithFormat:@"platform:%@", bundleID];
+  if (!teamID.length) return nil;
+  return [NSString stringWithFormat:@"%@:%@", teamID, bundleID];
 }

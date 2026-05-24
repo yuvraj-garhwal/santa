@@ -1,4 +1,4 @@
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -18,8 +18,8 @@
 
 @implementation SNTNetworkMountMessageWindowController
 
-- (instancetype)initWithEvent:(SNTStoredNetworkMountEvent *)event
-                 configBundle:(SNTConfigBundle *)configBundle {
+- (instancetype)initWithEvent:(SNTStoredNetworkMountEvent*)event
+                 configBundle:(SNTConfigBundle*)configBundle {
   self = [super init];
   if (self) {
     _event = event;
@@ -37,6 +37,7 @@
       createWithWindow:self.window
                  event:self.event
           configBundle:self.configBundle
+           silenceable:([self messageHash] != nil)
        uiStateCallback:^(NSTimeInterval preventNotificationsPeriod) {
          self.silenceFutureNotificationsPeriod = preventNotificationsPeriod;
        }];
@@ -45,8 +46,14 @@
   [super showWindow:sender];
 }
 
-- (NSString *)messageHash {
-  return self.event.mountFromName;
+- (NSString*)messageHash {
+  // Use the full remote host/path with any credentials stripped — same
+  // server/share silence regardless of which user supplied the credentials.
+  // Return nil rather than a bare "netmount:" prefix when there's no
+  // identifier so unidentified events don't collapse onto one shared key.
+  NSString* sanitized = [self.event sanitizedMountFromRemovingCredentials];
+  if (!sanitized.length) return nil;
+  return [@"netmount:" stringByAppendingString:sanitized];
 }
 
 @end

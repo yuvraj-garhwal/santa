@@ -22,36 +22,58 @@
 #import "Source/common/SNTStoredFileAccessEvent.h"
 #import "Source/common/SNTSystemInfo.h"
 
-static id ValueOrNull(id value) {
-  return value ?: [NSNull null];
+// Percent-encode a string so it is safe in both URL path and query positions.
+// Only RFC 3986 unreserved characters (ALPHA / DIGIT / "-" / "." / "_" / "~")
+// are left unencoded, since admin-controlled templates may place values in either.
+static NSString* PercentEncodeTemplateValue(NSString* value) {
+  if (!value) return nil;
+  static NSCharacterSet* allowed;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    NSMutableCharacterSet* chars = [NSMutableCharacterSet new];
+    [chars addCharactersInRange:NSMakeRange('A', 26)];
+    [chars addCharactersInRange:NSMakeRange('a', 26)];
+    [chars addCharactersInRange:NSMakeRange('0', 10)];
+    [chars addCharactersInString:@"-._~"];
+    allowed = [chars copy];
+  });
+  return [value stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+}
+
+static id EncodedValueOrNull(id value) {
+  if (!value) return [NSNull null];
+  if ([value isKindOfClass:[NSString class]]) {
+    return PercentEncodeTemplateValue(value) ?: [NSNull null];
+  }
+  return value;
 }
 
 @implementation SNTBlockMessage
 
-+ (NSAttributedString *)formatMessage:(NSString *)message withFallback:(NSString *)fallback {
++ (NSAttributedString*)formatMessage:(NSString*)message withFallback:(NSString*)fallback {
   if (!message.length) {
     message = fallback;
   }
 
-  NSString *htmlHeader = @"<html><head><style>"
+  NSString* htmlHeader = @"<html><head><style>"
                          @"body {"
                          @"  font-family: 'Lucida Grande', 'Helvetica', sans-serif;"
                          @"  font-size: 13px;"
                          @"  text-align: center;"
                          @"}"
                          @"</style></head><body>";
-  NSString *htmlFooter = @"</body></html>";
-  NSString *fullHTML = [NSString stringWithFormat:@"%@%@%@", htmlHeader, message, htmlFooter];
+  NSString* htmlFooter = @"</body></html>";
+  NSString* fullHTML = [NSString stringWithFormat:@"%@%@%@", htmlHeader, message, htmlFooter];
 
 #ifdef SANTAGUI
-  NSData *htmlData = [fullHTML dataUsingEncoding:NSUTF8StringEncoding];
-  NSDictionary *options = @{
+  NSData* htmlData = [fullHTML dataUsingEncoding:NSUTF8StringEncoding];
+  NSDictionary* options = @{
     NSDocumentTypeDocumentAttribute : NSHTMLTextDocumentType,
     NSCharacterEncodingDocumentAttribute : @(NSUTF8StringEncoding),
   };
   return [[NSAttributedString alloc] initWithHTML:htmlData options:options documentAttributes:NULL];
 #else
-  NSString *strippedHTML = [self stringFromHTML:fullHTML];
+  NSString* strippedHTML = [self stringFromHTML:fullHTML];
   if (!strippedHTML) {
     fallback = [fallback stringByReplacingOccurrencesOfString:@"<br />" withString:@"\n"];
     return [[NSAttributedString alloc] initWithString:fallback];
@@ -60,17 +82,17 @@ static id ValueOrNull(id value) {
 #endif
 }
 
-+ (NSAttributedString *)attributedBlockMessageForEvent:(SNTStoredExecutionEvent *)event
-                                         customMessage:(NSString *)customMessage {
-  NSString *defaultBlockedMessage = NSLocalizedString(
++ (NSAttributedString*)attributedBlockMessageForEvent:(SNTStoredExecutionEvent*)event
+                                        customMessage:(NSString*)customMessage {
+  NSString* defaultBlockedMessage = NSLocalizedString(
       @"The following application has been blocked from executing<br />because its trustworthiness "
       @"cannot be determined",
       @"The default message to show the user when an unknown application is blocked");
-  NSString *defaultBannedMessage = NSLocalizedString(
+  NSString* defaultBannedMessage = NSLocalizedString(
       @"The following application has been blocked from<br />executing because it has "
       @"been deemed malicious or against policy",
       @"The default message to show the user when a banned application is blocked");
-  NSString *defaultStandaloneMessage = NSLocalizedString(
+  NSString* defaultStandaloneMessage = NSLocalizedString(
       @"The following application requires authorization before it can be used",
       @"The default message to show the user when a program requires TouchID/password");
 
@@ -88,9 +110,9 @@ static id ValueOrNull(id value) {
                 withFallback:defaultBannedMessage];
 }
 
-+ (NSAttributedString *)attributedBlockMessageForFileAccessEvent:(SNTStoredFileAccessEvent *)event
-                                                   customMessage:(NSString *)customMessage {
-  NSString *defaultBlockedMesage =
++ (NSAttributedString*)attributedBlockMessageForFileAccessEvent:(SNTStoredFileAccessEvent*)event
+                                                  customMessage:(NSString*)customMessage {
+  NSString* defaultBlockedMesage =
       NSLocalizedString(@"Access to a file has been denied",
                         @"The default message to show the user when access to a file is blocked");
 
@@ -99,16 +121,20 @@ static id ValueOrNull(id value) {
        withFallback:defaultBlockedMesage];
 }
 
-+ (NSAttributedString *)attributedBlockMessageForDeviceEvent:(SNTDeviceEvent *)event {
-  NSString *defaultRemountMessage =
++ (NSAttributedString*)attributedBlockMessageForDeviceEvent:(SNTDeviceEvent*)event {
+  NSString* defaultRemountMessage =
       NSLocalizedString(@"The following device has been remounted with reduced permissions",
-                        @"The default message to show the user when a USB device is remounted with "
+                        @"The default message to show the user when a Removable Media "
+                        @"(e.g. USB device) is remounted with "
                         @"reduced permissions");
-  NSString *defaultBannedMessage = NSLocalizedString(
-      @"The following device has been blocked from mounting",
-      @"The default message to show the user when a USB device is blocked from mounting");
+  NSString* defaultBannedMessage =
+      NSLocalizedString(@"The following device has been blocked from mounting",
+                        @"The default message to show the user when a Removable Media "
+                        @"(e.g. USB device) is blocked from mounting");
 
-  if ([[SNTConfigurator configurator] remountUSBMode]) {
+  // Use the actual event.remountArgs rather than global config,
+  // since we have distinct RemovableMediaRemountFlags and EncryptedRemovableMediaRemountFlags
+  if (event.remountArgs.count > 0) {
     return [SNTBlockMessage formatMessage:[[SNTConfigurator configurator] remountUSBBlockMessage]
                              withFallback:defaultRemountMessage];
   }
@@ -116,21 +142,73 @@ static id ValueOrNull(id value) {
                            withFallback:defaultBannedMessage];
 }
 
-+ (NSAttributedString *)attributedBlockMessageForNetworkMountEventWithCustomMessage:
-    (NSString *)customMsg {
-  NSString *defaultBannedMessage =
++ (NSAttributedString*)attributedBlockMessageForNetworkMountEventWithCustomMessage:
+    (NSString*)customMsg {
+  NSString* defaultBannedMessage =
       NSLocalizedString(@"The following network share has been blocked from mounting",
                         @"The default message to show the user when a network mount is blocked");
 
   return [SNTBlockMessage formatMessage:customMsg withFallback:defaultBannedMessage];
 }
 
-+ (NSString *)stringFromHTML:(NSString *)html {
-  NSError *error;
++ (NSString*)blockReasonForEvent:(SNTStoredExecutionEvent*)event {
+  NSString* reason;
+  switch (event.decision) {
+    case SNTEventStateBlockBinary:
+      reason = NSLocalizedString(@"Binary rule", @"Block reason for binary rule match");
+      break;
+    case SNTEventStateBlockCertificate:
+      reason = NSLocalizedString(@"Certificate rule", @"Block reason for certificate rule match");
+      break;
+    case SNTEventStateBlockTeamID:
+      reason = NSLocalizedString(@"Team ID rule", @"Block reason for Team ID rule match");
+      break;
+    case SNTEventStateBlockSigningID:
+      reason = NSLocalizedString(@"Signing ID rule", @"Block reason for Signing ID rule match");
+      break;
+    case SNTEventStateBlockCDHash:
+      reason = NSLocalizedString(@"CDHash rule", @"Block reason for CDHash rule match");
+      break;
+    case SNTEventStateBlockBundleID:
+      reason = NSLocalizedString(@"Bundle ID rule", @"Block reason for Bundle ID rule match");
+      break;
+    case SNTEventStateBlockScope:
+      reason =
+          NSLocalizedString(@"Blocked path regex", @"Block reason for blocked path regex match");
+      break;
+    case SNTEventStateBlockCELFallback:
+      reason = NSLocalizedString(@"CEL fallback rule", @"Block reason for CEL fallback rule match");
+      break;
+    case SNTEventStateBlockLongPath:
+      reason = NSLocalizedString(@"Path too long",
+                                 @"Block reason when file path exceeds maximum length");
+      break;
+    case SNTEventStateBlockUnknown:
+      reason = NSLocalizedString(@"No matching rule",
+                                 @"Block reason when no rule matched in lockdown mode");
+      break;
+    default:
+      reason = NSLocalizedString(@"Unknown", @"Block reason when decision state is unrecognized");
+      break;
+  }
+
+  if (event.seatbeltRequired) {
+    reason = [reason
+        stringByAppendingString:NSLocalizedString(
+                                    @" (requires running under santactl sandbox)",
+                                    @"Block reason suffix for rules that require a seatbelt "
+                                    @"sandbox ancestor")];
+  }
+
+  return reason;
+}
+
++ (NSString*)stringFromHTML:(NSString*)html {
+  NSError* error;
   NSXMLNodeOptions options = NSXMLDocumentIncludeContentTypeDeclaration |
                              NSXMLNodeCompactEmptyElement | NSXMLNodeLoadExternalEntitiesNever |
                              NSXMLNodeNeverEscapeContents;
-  NSXMLDocument *xml = [[NSXMLDocument alloc] initWithXMLString:html options:options error:&error];
+  NSXMLDocument* xml = [[NSXMLDocument alloc] initWithXMLString:html options:options error:&error];
 
   if (error) {
     if (error.code != NSXMLParserEmptyDocumentError) {
@@ -150,7 +228,7 @@ static id ValueOrNull(id value) {
 
   // Strip any HTML tags out of the message. Also remove any content inside <style> tags and
   // replace <br> elements with a newline.
-  NSString *stripXslt =
+  NSString* stripXslt =
       @"<?xml version='1.0' encoding='utf-8'?>"
       @"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'"
       @"                              xmlns:xhtml='http://www.w3.org/1999/xhtml'>"
@@ -158,7 +236,7 @@ static id ValueOrNull(id value) {
       @"<xsl:template match='br'><xsl:text>\n</xsl:text></xsl:template>"
       @"<xsl:template match='style'/>"
       @"</xsl:stylesheet>";
-  NSData *data = [xml objectByApplyingXSLTString:stripXslt arguments:NULL error:&error];
+  NSData* data = [xml objectByApplyingXSLTString:stripXslt arguments:NULL error:&error];
   if (error || ![data isKindOfClass:[NSData class]]) {
     LOGW(@"Failed to strip HTML message: %@", error);
     return nil;
@@ -166,11 +244,11 @@ static id ValueOrNull(id value) {
   return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
-+ (NSString *)replaceFormatString:(NSString *)str
-                         withDict:(NSDictionary<NSString *, NSString *> *)replacements {
-  __block NSString *formatStr = str;
++ (NSString*)replaceFormatString:(NSString*)str
+                        withDict:(NSDictionary<NSString*, NSString*>*)replacements {
+  __block NSString* formatStr = str;
 
-  [replacements enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, BOOL *stop) {
+  [replacements enumerateKeysAndObjectsUsingBlock:^(NSString* key, NSString* value, BOOL* stop) {
     if ((id)value != [NSNull null]) {
       formatStr = [formatStr stringByReplacingOccurrencesOfString:key withString:value];
     }
@@ -195,23 +273,25 @@ static id ValueOrNull(id value) {
 //   %hostname%                  - The machine's FQDN.
 //   %uuid%                      - The machine's UUID.
 //   %serial%                    - The machine's serial number.
+//   %file_sha%                  - Deprecated. Acts like %bundle_or_file_identifier%.
 //
-+ (NSDictionary *)eventDetailTemplateMappingForEvent:(SNTStoredExecutionEvent *)event {
-  SNTConfigurator *config = [SNTConfigurator configurator];
++ (NSDictionary*)eventDetailTemplateMappingForEvent:(SNTStoredExecutionEvent*)event {
+  SNTConfigurator* config = [SNTConfigurator configurator];
   return @{
-    @"%file_sha%" : ValueOrNull(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
-    @"%file_identifier%" : ValueOrNull(event.fileSHA256),
+    @"%file_sha%" :
+        EncodedValueOrNull(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
+    @"%file_identifier%" : EncodedValueOrNull(event.fileSHA256),
     @"%bundle_or_file_identifier%" :
-        ValueOrNull(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
-    @"%username%" : ValueOrNull(event.executingUser),
-    @"%file_bundle_id%" : ValueOrNull(event.fileBundleID),
-    @"%team_id%" : ValueOrNull(event.teamID),
-    @"%signing_id%" : ValueOrNull(event.signingID),
-    @"%cdhash%" : ValueOrNull(event.cdhash),
-    @"%machine_id%" : ValueOrNull(config.machineID),
-    @"%hostname%" : ValueOrNull([SNTSystemInfo longHostname]),
-    @"%uuid%" : ValueOrNull([SNTSystemInfo hardwareUUID]),
-    @"%serial%" : ValueOrNull([SNTSystemInfo serialNumber]),
+        EncodedValueOrNull(event.fileSHA256 ? event.fileBundleHash ?: event.fileSHA256 : nil),
+    @"%username%" : EncodedValueOrNull(event.executingUser),
+    @"%file_bundle_id%" : EncodedValueOrNull(event.fileBundleID),
+    @"%team_id%" : EncodedValueOrNull(event.teamID),
+    @"%signing_id%" : EncodedValueOrNull(event.signingID),
+    @"%cdhash%" : EncodedValueOrNull(event.cdhash),
+    @"%machine_id%" : EncodedValueOrNull(config.machineID),
+    @"%hostname%" : EncodedValueOrNull([SNTSystemInfo longHostname]),
+    @"%uuid%" : EncodedValueOrNull([SNTSystemInfo hardwareUUID]),
+    @"%serial%" : EncodedValueOrNull([SNTSystemInfo serialNumber]),
   };
 }
 
@@ -232,20 +312,20 @@ static id ValueOrNull(id value) {
 //   %uuid%            - The machine's UUID.
 //   %serial%          - The machine's serial number.
 //
-+ (NSDictionary *)fileAccessEventDetailTemplateMappingForEvent:(SNTStoredFileAccessEvent *)event {
++ (NSDictionary*)fileAccessEventDetailTemplateMappingForEvent:(SNTStoredFileAccessEvent*)event {
   return @{
-    @"%rule_version%" : ValueOrNull(event.ruleVersion),
-    @"%rule_name%" : ValueOrNull(event.ruleName),
-    @"%accessed_path%" : ValueOrNull(event.accessedPath),
-    @"%file_identifier%" : ValueOrNull(event.process.fileSHA256),
-    @"%username%" : ValueOrNull(event.process.executingUser),
-    @"%team_id%" : ValueOrNull(event.process.teamID),
-    @"%signing_id%" : ValueOrNull(event.process.signingID),
-    @"%cdhash%" : ValueOrNull(event.process.cdhash),
-    @"%machine_id%" : ValueOrNull([[SNTConfigurator configurator] machineID]),
-    @"%hostname%" : ValueOrNull([SNTSystemInfo longHostname]),
-    @"%uuid%" : ValueOrNull([SNTSystemInfo hardwareUUID]),
-    @"%serial%" : ValueOrNull([SNTSystemInfo serialNumber]),
+    @"%rule_version%" : EncodedValueOrNull(event.ruleVersion),
+    @"%rule_name%" : EncodedValueOrNull(event.ruleName),
+    @"%accessed_path%" : EncodedValueOrNull(event.accessedPath),
+    @"%file_identifier%" : EncodedValueOrNull(event.process.fileSHA256),
+    @"%username%" : EncodedValueOrNull(event.process.executingUser),
+    @"%team_id%" : EncodedValueOrNull(event.process.teamID),
+    @"%signing_id%" : EncodedValueOrNull(event.process.signingID),
+    @"%cdhash%" : EncodedValueOrNull(event.process.cdhash),
+    @"%machine_id%" : EncodedValueOrNull([[SNTConfigurator configurator] machineID]),
+    @"%hostname%" : EncodedValueOrNull([SNTSystemInfo longHostname]),
+    @"%uuid%" : EncodedValueOrNull([SNTSystemInfo hardwareUUID]),
+    @"%serial%" : EncodedValueOrNull([SNTSystemInfo serialNumber]),
   };
 }
 
@@ -253,10 +333,10 @@ static id ValueOrNull(id value) {
 // URL string. If the custom URL string is the string "null", nil will be returned. If no custom
 // URL is passed and there is no configured EventDetailURL template, nil will be returned.
 // The "format strings" in `templateMapping` will be replaced in the URL, if they are present.
-+ (NSURL *)eventDetailURLForEvent:(SNTStoredEvent *)event
-                        customURL:(NSString *)url
-                  templateMapping:(NSDictionary *)templateMapping {
-  NSString *formatStr = url;
++ (NSURL*)eventDetailURLForEvent:(SNTStoredEvent*)event
+                       customURL:(NSString*)url
+                 templateMapping:(NSDictionary*)templateMapping {
+  NSString* formatStr = url;
   if (!formatStr.length) {
     return nil;
   }
@@ -266,7 +346,7 @@ static id ValueOrNull(id value) {
   }
 
   formatStr = [SNTBlockMessage replaceFormatString:formatStr withDict:templateMapping];
-  NSURL *u = [NSURL URLWithString:formatStr];
+  NSURL* u = [NSURL URLWithString:formatStr];
   if (!u) {
     LOGW(@"Unable to generate event detail URL for string '%@'", formatStr);
   }
@@ -274,18 +354,18 @@ static id ValueOrNull(id value) {
   return u;
 }
 
-+ (NSURL *)eventDetailURLForEvent:(SNTStoredExecutionEvent *)event customURL:(NSString *)url {
++ (NSURL*)eventDetailURLForEvent:(SNTStoredExecutionEvent*)event customURL:(NSString*)url {
   return [self eventDetailURLForEvent:event
                             customURL:url
                       templateMapping:[self eventDetailTemplateMappingForEvent:event]];
 }
 
-+ (NSURL *)eventDetailURLForFileAccessEvent:(SNTStoredFileAccessEvent *)event
-                                  customURL:(NSString *)url {
-  return [self
-      eventDetailURLForEvent:event
-                   customURL:(url ?: [[SNTConfigurator configurator] eventDetailURL])templateMapping
-                            :[self fileAccessEventDetailTemplateMappingForEvent:event]];
++ (NSURL*)eventDetailURLForFileAccessEvent:(SNTStoredFileAccessEvent*)event
+                                 customURL:(NSString*)url {
+  return
+      [self eventDetailURLForEvent:event
+                         customURL:url ?: [[SNTConfigurator configurator] fileAccessEventDetailURL]
+                   templateMapping:[self fileAccessEventDetailTemplateMappingForEvent:event]];
 }
 
 @end

@@ -12,8 +12,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__SANTASYNCSERVICE__PROTOTRAITS_H
-#define SANTA__SANTASYNCSERVICE__PROTOTRAITS_H
+#ifndef SANTA_SANTASYNCSERVICE_PROTOTRAITS_H
+#define SANTA_SANTASYNCSERVICE_PROTOTRAITS_H
 
 #include <type_traits>
 
@@ -48,6 +48,7 @@ struct ProtoTraits<false> {
   using FileAccessEventT = ::santa::sync::v1::FileAccessEvent;
   using ProcessT = ::santa::sync::v1::Process;
   using RuleT = ::santa::sync::v1::Rule;
+  using RemovableMediaPolicyT = ::santa::sync::v1::RemovableMediaPolicy;
 
   // Enum aliases
   using ClientMode = ::santa::sync::v1::ClientMode;
@@ -73,6 +74,10 @@ struct ProtoTraits<false> {
   static constexpr Decision BLOCK_SIGNINGID = ::santa::sync::v1::BLOCK_SIGNINGID;
   static constexpr Decision BLOCK_CDHASH = ::santa::sync::v1::BLOCK_CDHASH;
   static constexpr Decision BUNDLE_BINARY = ::santa::sync::v1::BUNDLE_BINARY;
+  // v1 doesn't have CEL fallback decisions; fall back to UNKNOWN.
+  static constexpr Decision ALLOW_CEL_FALLBACK = ::santa::sync::v1::ALLOW_UNKNOWN;
+  static constexpr Decision BLOCK_CEL_FALLBACK = ::santa::sync::v1::BLOCK_UNKNOWN;
+  static constexpr Decision ALLOW_PLATFORM = ::santa::sync::v1::ALLOW_PLATFORM;
 
   using FileAccessAction = ::santa::sync::v1::FileAccessAction;
   static constexpr FileAccessAction FILE_ACCESS_ACTION_UNSPECIFIED = ::santa::sync::v1::FILE_ACCESS_ACTION_UNSPECIFIED;
@@ -143,6 +148,7 @@ struct ProtoTraits<true> {
   using FileAccessRuleT = ::santa::sync::v2::FileAccessRule;
   using ProcessT = ::santa::sync::v2::Process;
   using RuleT = ::santa::sync::v2::Rule;
+  using RemovableMediaPolicyT = ::santa::sync::v2::RemovableMediaPolicy;
 
   // Enum Aliases
   using ClientMode = ::santa::sync::v2::ClientMode;
@@ -168,6 +174,9 @@ struct ProtoTraits<true> {
   static constexpr Decision BLOCK_SIGNINGID = ::santa::sync::v2::BLOCK_SIGNINGID;
   static constexpr Decision BLOCK_CDHASH = ::santa::sync::v2::BLOCK_CDHASH;
   static constexpr Decision BUNDLE_BINARY = ::santa::sync::v2::BUNDLE_BINARY;
+  static constexpr Decision ALLOW_CEL_FALLBACK = ::santa::sync::v2::ALLOW_CEL_FALLBACK;
+  static constexpr Decision BLOCK_CEL_FALLBACK = ::santa::sync::v2::BLOCK_CEL_FALLBACK;
+  static constexpr Decision ALLOW_PLATFORM = ::santa::sync::v2::ALLOW_PLATFORM;
 
   using FileAccessAction = ::santa::sync::v2::FileAccessAction;
   static constexpr FileAccessAction FILE_ACCESS_ACTION_UNSPECIFIED = ::santa::sync::v2::FILE_ACCESS_ACTION_UNSPECIFIED;
@@ -189,6 +198,7 @@ struct ProtoTraits<true> {
   static constexpr Policy SILENT_BLOCKLIST = ::santa::sync::v2::SILENT_BLOCKLIST;
   static constexpr Policy REMOVE = ::santa::sync::v2::REMOVE;
   static constexpr Policy CEL = ::santa::sync::v2::CEL;
+  static constexpr Policy SEATBELT = ::santa::sync::v2::SEATBELT;
 
   using RuleType = ::santa::sync::v2::RuleType;
   static constexpr RuleType RULETYPE_UNKNOWN = ::santa::sync::v2::RULETYPE_UNKNOWN;
@@ -220,4 +230,4 @@ struct ProtoTraits<true> {
 
 }  // namespace santa
 
-#endif  // SANTA__SANTASYNCSERVICE__PROTOTRAITS_H
+#endif  // SANTA_SANTASYNCSERVICE_PROTOTRAITS_H

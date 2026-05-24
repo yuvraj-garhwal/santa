@@ -30,10 +30,10 @@
 #import "Source/common/SNTConfigurator.h"
 #import "Source/common/SNTStoredExecutionEvent.h"
 #include "Source/common/TestUtils.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EnrichedTypes.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Enricher.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
+#include "Source/common/es/EnrichedTypes.h"
+#include "Source/common/es/Enricher.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/santad/Logs/EndpointSecurity/Serializers/BasicString.h"
 #include "Source/santad/Logs/EndpointSecurity/Serializers/Serializer.h"
 #import "Source/santad/SNTDecisionCache.h"
@@ -61,7 +61,7 @@ extern std::string GetTCCAuthorizationReasonString(es_tcc_authorization_reason_t
 }  // namespace santa
 
 std::string BasicStringSerializeMessage(std::shared_ptr<MockEndpointSecurityAPI> mockESApi,
-                                        es_message_t *esMsg, SNTDecisionCache *decisionCache) {
+                                        es_message_t* esMsg, SNTDecisionCache* decisionCache) {
   mockESApi->SetExpectationsRetainReleaseMessage();
 
   std::shared_ptr<Serializer> bs = BasicString::Create(mockESApi, decisionCache, false);
@@ -72,7 +72,7 @@ std::string BasicStringSerializeMessage(std::shared_ptr<MockEndpointSecurityAPI>
   return std::string(ret.begin(), ret.end());
 }
 
-std::string BasicStringSerializeMessage(es_message_t *esMsg) {
+std::string BasicStringSerializeMessage(es_message_t* esMsg) {
   auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
   return BasicStringSerializeMessage(mockESApi, esMsg, nil);
 }
@@ -81,7 +81,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
 @property id mockConfigurator;
 @property id mockDecisionCache;
 
-@property SNTCachedDecision *testCachedDecision;
+@property SNTCachedDecision* testCachedDecision;
 @end
 
 @implementation BasicStringTest
@@ -552,7 +552,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(es_touchid_mode_t)1234, "UNKNOWN"},
   };
 
-  for (const auto &kv : touchIDModeToString) {
+  for (const auto& kv : touchIDModeToString) {
     XCTAssertCppStringEqual(santa::GetAuthenticationTouchIDModeString(kv.first), kv.second);
   }
 }
@@ -768,7 +768,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(es_auto_unlock_type_t)1234, "UNKNOWN"},
   };
 
-  for (const auto &kv : autoUnlockTypeToString) {
+  for (const auto& kv : autoUnlockTypeToString) {
     XCTAssertCppStringEqual(santa::GetAuthenticationAutoUnlockTypeString(kv.first), kv.second);
   }
 }
@@ -807,7 +807,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {ES_BTM_ITEM_TYPE_DAEMON, "DAEMON"},         {(es_btm_item_type_t)1234, "UNKNOWN"},
   };
 
-  for (const auto &kv : launchItemTypeToString) {
+  for (const auto& kv : launchItemTypeToString) {
     XCTAssertCppStringEqual(santa::GetBTMLaunchItemTypeString(kv.first), kv.second);
   }
 }
@@ -1052,6 +1052,36 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
   XCTAssertCppStringEqual(got, want);
 }
 
+- (void)testSerializeMessageProcSuspendResume {
+  es_file_t procFile = MakeESFile("foo");
+  es_process_t proc = MakeESProcess(&procFile, MakeAuditToken(12, 34), MakeAuditToken(56, 78));
+  es_message_t esMsg = MakeESMessage(ES_EVENT_TYPE_NOTIFY_PROC_SUSPEND_RESUME, &proc);
+
+  es_file_t targetFile = MakeESFile("targetpath");
+  es_process_t targetProc =
+      MakeESProcess(&targetFile, MakeAuditToken(99, 100), MakeAuditToken(56, 78));
+
+  esMsg.event.proc_suspend_resume.type = ES_PROC_SUSPEND_RESUME_TYPE_SUSPEND;
+  esMsg.event.proc_suspend_resume.target = &targetProc;
+
+  std::string got = BasicStringSerializeMessage(&esMsg);
+  std::string want = "action=PROC_SUSPEND_RESUME|type=SUSPEND|targetpid=99|targetpath=targetpath"
+                     "|pid=12|ppid=56|process=foo|processpath=foo"
+                     "|uid=-2|user=nobody|gid=-1|group=nogroup|machineid=my_id\n";
+
+  XCTAssertCppStringEqual(got, want);
+
+  esMsg.event.proc_suspend_resume.type = ES_PROC_SUSPEND_RESUME_TYPE_RESUME;
+  esMsg.event.proc_suspend_resume.target = NULL;
+
+  got = BasicStringSerializeMessage(&esMsg);
+  want = "action=PROC_SUSPEND_RESUME|type=RESUME"
+         "|pid=12|ppid=56|process=foo|processpath=foo"
+         "|uid=-2|user=nobody|gid=-1|group=nogroup|machineid=my_id\n";
+
+  XCTAssertCppStringEqual(got, want);
+}
+
 #if HAVE_MACOS_15
 
 - (void)testSerializeMessageGatekeeperOverride {
@@ -1114,7 +1144,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(es_tcc_identity_type_t)1234, "UNKNOWN"},
   };
 
-  for (const auto &kv : identityTypeToString) {
+  for (const auto& kv : identityTypeToString) {
     XCTAssertCppStringEqual(santa::GetTCCIdentityTypeString(kv.first), kv.second);
   }
 }
@@ -1126,7 +1156,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(es_tcc_event_type_t)1234, "UNKNOWN"},
   };
 
-  for (const auto &kv : eventTypeToString) {
+  for (const auto& kv : eventTypeToString) {
     XCTAssertCppStringEqual(santa::GetTCCEventTypeString(kv.first), kv.second);
   }
 }
@@ -1142,7 +1172,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(es_tcc_authorization_right_t)1234, "UNKNOWN"},
   };
 
-  for (const auto &kv : authRightToString) {
+  for (const auto& kv : authRightToString) {
     XCTAssertCppStringEqual(santa::GetTCCAuthorizationRightString(kv.first), kv.second);
   }
 }
@@ -1165,7 +1195,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(es_tcc_authorization_reason_t)1234, "UNKNOWN"},
   };
 
-  for (const auto &kv : authReasonToString) {
+  for (const auto& kv : authReasonToString) {
     XCTAssertCppStringEqual(santa::GetTCCAuthorizationReasonString(kv.first), kv.second);
   }
 }
@@ -1238,7 +1268,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {ES_EVENT_TYPE_AUTH_COPYFILE, "COPYFILE"}, {(es_event_type_t)1234, "UNKNOWN_TYPE_1234"},
   };
 
-  for (const auto &kv : accessTypeToString) {
+  for (const auto& kv : accessTypeToString) {
     XCTAssertCppStringEqual(santa::GetAccessTypeString(kv.first), kv.second);
   }
 }
@@ -1254,7 +1284,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(FileAccessPolicyDecision)1234, "UNKNOWN_DECISION_1234"},
   };
 
-  for (const auto &kv : policyDecisionToString) {
+  for (const auto& kv : policyDecisionToString) {
     XCTAssertCppStringEqual(santa::GetFileAccessPolicyDecisionString(kv.first), kv.second);
   }
 }
@@ -1277,7 +1307,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       BasicString::Create(nullptr, nil, false)
           ->SerializeFileAccess("v1.0", "pol_name", std::move(msg),
                                 Enricher().Enrich(*esMsg.process), 0, Enricher().Enrich(targetFile),
-                                FileAccessPolicyDecision::kAllowedAuditOnly, "abc123");
+                                FileAccessPolicyDecision::kAllowedAuditOnly, "abc123", 0);
   std::string got(ret.begin(), ret.end());
   std::string want =
       "action=FILE_ACCESS|policy_version=v1.0|policy_name=pol_name|path=file_target"
@@ -1295,21 +1325,22 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
   auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
   mockESApi->SetExpectationsRetainReleaseMessage();
 
-  std::vector<uint8_t> ret = BasicString::Create(mockESApi, nil, false)
-                                 ->SerializeAllowlist(Message(mockESApi, &esMsg), "test_hash");
+  std::vector<uint8_t> ret =
+      BasicString::Create(mockESApi, nil, false)
+          ->SerializeAllowlist(Message(mockESApi, &esMsg), "test_hash", "target_path");
 
   XCTAssertTrue(testing::Mock::VerifyAndClearExpectations(mockESApi.get()),
                 "Expected calls were not properly mocked");
 
   std::string got(ret.begin(), ret.end());
-  std::string want = "action=ALLOWLIST|pid=12|pidversion=34|path=foo"
+  std::string want = "action=ALLOWLIST|pid=12|pidversion=34|path=target_path"
                      "|sha256=test_hash|machineid=my_id\n";
 
   XCTAssertCppStringEqual(got, want);
 }
 
 - (void)testSerializeBundleHashingEvent {
-  SNTStoredExecutionEvent *se = [[SNTStoredExecutionEvent alloc] init];
+  SNTStoredExecutionEvent* se = [[SNTStoredExecutionEvent alloc] init];
 
   se.fileSHA256 = @"file_hash";
   se.fileBundleHash = @"file_bundle_hash";
@@ -1330,7 +1361,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
 }
 
 - (void)testSerializeDiskAppearedAllowed {
-  NSDictionary *props = @{
+  NSDictionary* props = @{
     @"DADevicePath" : @"",
     @"DADeviceVendor" : @"vendor",
     @"DADeviceModel" : @"model",
@@ -1358,7 +1389,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
 }
 
 - (void)testSerializeDiskAppearedBlocked {
-  NSDictionary *props = @{
+  NSDictionary* props = @{
     @"DADevicePath" : @"",
     @"DADeviceVendor" : @"vendor",
     @"DADeviceModel" : @"model",
@@ -1383,7 +1414,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
 }
 
 - (void)testSerializeDiskDisappeared {
-  NSDictionary *props = @{
+  NSDictionary* props = @{
     @"DAVolumePath" : [NSURL URLWithString:@"path"],
     @"DAMediaBSDName" : @"bsd",
   };
@@ -1407,6 +1438,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {SNTEventStateBlockScope, "DENY"},
       {SNTEventStateBlockTeamID, "DENY"},
       {SNTEventStateBlockLongPath, "DENY"},
+      {SNTEventStateBlockCELFallback, "DENY"},
       {SNTEventStateAllowUnknown, "ALLOW"},
       {SNTEventStateAllowBinary, "ALLOW"},
       {SNTEventStateAllowCertificate, "ALLOW"},
@@ -1417,9 +1449,11 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {SNTEventStateAllowTransitive, "ALLOW"},
       {SNTEventStateAllowPendingTransitive, "ALLOW"},
       {SNTEventStateAllowTeamID, "ALLOW"},
+      {SNTEventStateAllowCELFallback, "ALLOW"},
+      {SNTEventStateAllowPlatform, "ALLOW"},
   };
 
-  for (const auto &kv : stateToDecision) {
+  for (const auto& kv : stateToDecision) {
     XCTAssertCppStringEqual(santa::GetDecisionString(kv.first), kv.second);
   }
 }
@@ -1440,6 +1474,9 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       case SNTEventStateBlockLongPath: want = "LONG_PATH"; break;
       case SNTEventStateBlockSigningID: want = "SIGNINGID"; break;
       case SNTEventStateBlockCDHash: want = "CDHASH"; break;
+      case SNTEventStateBlockBundleID: want = "BUNDLE_ID"; break;
+      case SNTEventStateAllowBundleID: want = "BUNDLE_ID"; break;
+      case SNTEventStateBlockCELFallback: want = "CEL_FALLBACK"; break;
       case SNTEventStateAllowUnknown: want = "UNKNOWN"; break;
       case SNTEventStateAllowBinary: want = "BINARY"; break;
       case SNTEventStateAllowCertificate: want = "CERT"; break;
@@ -1454,6 +1491,8 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       case SNTEventStateAllowLocalSigningID: want = "SIGNINGID"; break;
       case SNTEventStateAllowCompilerSigningID: want = "SIGNINGID"; break;
       case SNTEventStateAllowCompilerCDHash: want = "CDHASH"; break;
+      case SNTEventStateAllowCELFallback: want = "CEL_FALLBACK"; break;
+      case SNTEventStateAllowPlatform: want = "PLATFORM"; break;
       case SNTEventStateBlock: want = "UNKNOWN"; break;
       case SNTEventStateAllow: want = "UNKNOWN"; break;
     }
@@ -1470,7 +1509,7 @@ std::string BasicStringSerializeMessage(es_message_t *esMsg) {
       {(SNTClientMode)123, "U"},
   };
 
-  for (const auto &kv : modeToString) {
+  for (const auto& kv : modeToString) {
     XCTAssertCppStringEqual(santa::GetModeString(kv.first), kv.second);
   }
 }

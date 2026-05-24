@@ -30,9 +30,9 @@ objc_library(
         "//Source/common:SNTLogging",
         "//Source/common:SNTXxhash",
         "//Source/common:ScopedFile",
-        "//Source/common:santa_cc_proto_library_wrapper",
+        "//Source/common:santa_cc_proto",
         "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:SpoolBatchers",
-        "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:binaryproto_cc_proto_library_wrapper",
+        "//Source/santad/Logs/EndpointSecurity/Writers/FSSpool:binaryproto_cc_proto",
         "@abseil-cpp//absl/status:statusor",
         "@protobuf//src/google/protobuf/json",
         "@zstd",
@@ -85,6 +85,21 @@ objc_library(
 )
 
 objc_library(
+    name = "SNTCommandSandbox",
+    srcs = ["Commands/SNTCommandSandbox.mm"],
+    deps = [
+        ":santactl_cmd",
+        "//Source/common:MOLCodesignChecker",
+        "//Source/common:MOLXPCConnection",
+        "//Source/common:SNTFileInfo",
+        "//Source/common:SNTRuleIdentifiers",
+        "//Source/common:SNTSandboxExecRequest",
+        "//Source/common:SNTXPCControlInterface",
+        "//Source/common:SigningIDHelpers",
+    ],
+)
+
+objc_library(
     name = "santactl_lib",
     srcs = [
         "Commands/SNTCommandCheckCache.mm",
@@ -106,12 +121,16 @@ objc_library(
         ],
     }),
     sdk_dylibs = ["libz"],
-    sdk_frameworks = ["IOKit"],
+    sdk_frameworks = [
+        "IOKit",
+        "SystemConfiguration",
+    ],
     deps = [
         ":SNTCommandCommand",
         ":SNTCommandInstall",
         ":SNTCommandMonitorMode",
         ":SNTCommandPrintLog",
+        ":SNTCommandSandbox",
         ":SNTCommandTelemetry",
         ":santactl_cmd",
         "//Source/common:CertificateHelpers",
@@ -124,6 +143,7 @@ objc_library(
         "//Source/common:SNTConfigurator",
         "//Source/common:SNTDropRootPrivs",
         "//Source/common:SNTFileInfo",
+        "//Source/common:SNTLiteDetector",
         "//Source/common:SNTLogging",
         "//Source/common:SNTMetricSet",
         "//Source/common:SNTRule",
@@ -158,7 +178,7 @@ macos_command_line_application(
     minimum_os_version = SANTA_MINIMUM_OS_VERSION,
     provisioning_profile = select({
         "//:adhoc_build": None,
-        "//conditions:default": "//profiles:santa_dev",
+        "//conditions:default": "@profiles//:santa_dev",
     }),
     version = "//:version",
     visibility = ["//:santa_package_group"],

@@ -13,15 +13,15 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__SANTAD__LOGS_ENDPOINTSECURITY_MOCKLOGGER_H
-#define SANTA__SANTAD__LOGS_ENDPOINTSECURITY_MOCKLOGGER_H
+#ifndef SANTA_SANTAD_LOGS_ENDPOINTSECURITY_MOCKLOGGER_H
+#define SANTA_SANTAD_LOGS_ENDPOINTSECURITY_MOCKLOGGER_H
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "Source/common/TelemetryEventMap.h"
-#include "Source/santad/EventProviders/EndpointSecurity/EnrichedTypes.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
+#include "Source/common/es/EnrichedTypes.h"
+#include "Source/common/es/Message.h"
 #include "Source/santad/Logs/EndpointSecurity/Logger.h"
 
 class MockLogger : public santa::Logger {
@@ -35,12 +35,12 @@ class MockLogger : public santa::Logger {
   MOCK_METHOD(void, Log, (std::unique_ptr<santa::EnrichedMessage>));
 
   MOCK_METHOD(void, LogFileAccess,
-              (const std::string &policy_version,
-               const std::string &policy_name, const santa::Message &msg,
-               const santa::EnrichedProcess &enriched_process,
+              (const std::string& policy_version,
+               const std::string& policy_name, const santa::Message& msg,
+               const santa::EnrichedProcess& enriched_process,
                size_t target_index,
                std::optional<santa::EnrichedFile> enriched_event_target,
-               FileAccessPolicyDecision decision));
+               FileAccessPolicyDecision decision, int64_t rule_id));
 };
 
-#endif
+#endif  // SANTA_SANTAD_LOGS_ENDPOINTSECURITY_MOCKLOGGER_H

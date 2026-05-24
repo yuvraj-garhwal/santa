@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,10 +12,11 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__COMMON__CEL__CONTEXT_H
-#define SANTA__COMMON__CEL__CONTEXT_H
+#ifndef SANTA_COMMON_CEL_ACTIVATION_H
+#define SANTA_COMMON_CEL_ACTIVATION_H
 
 #include <map>
+#include <type_traits>
 #include <vector>
 
 #include "Source/common/Memoizer.h"
@@ -43,23 +44,34 @@ class Activation : public ::google::api::expr::runtime::BaseActivation {
   using Traits = CELProtoTraits<IsV2>;
   using ExecutableFileT = typename Traits::ExecutableFileT;
   using ReturnValue = typename Traits::ReturnValue;
+  using AncestorT = typename Traits::AncestorT;
+  using FileDescriptorT = typename Traits::FileDescriptorT;
 
   Activation(std::unique_ptr<ExecutableFileT> file, std::vector<std::string> (^args)(),
-             std::map<std::string, std::string> (^envs)(), uid_t (^euid)(), std::string (^cwd)())
-      : file_(std::move(file)), args_(args), envs_(envs), euid_(euid), cwd_(cwd) {};
+             std::map<std::string, std::string> (^envs)(), uid_t (^euid)(), std::string (^cwd)(),
+             std::string (^path)(), std::vector<AncestorT> (^ancestors)(),
+             std::vector<FileDescriptorT> (^fds)())
+      : file_(std::move(file)),
+        args_(args),
+        envs_(envs),
+        euid_(euid),
+        cwd_(cwd),
+        path_(path),
+        ancestors_(ancestors),
+        fds_(fds) {};
   ~Activation() = default;
 
   std::optional<::google::api::expr::runtime::CelValue> FindValue(
-      absl::string_view name, google::protobuf::Arena *arena) const override;
+      absl::string_view name, google::protobuf::Arena* arena) const override;
 
   // Activation does not support lazy-loaded functions.
-  std::vector<const ::google::api::expr::runtime::CelFunction *> FindFunctionOverloads(
+  std::vector<const ::google::api::expr::runtime::CelFunction*> FindFunctionOverloads(
       absl::string_view) const override {
     return {};
   }
 
   static std::vector<std::pair<absl::string_view, ::cel::Type>> GetVariables(
-      google::protobuf::Arena *arena);
+      google::protobuf::Arena* arena);
 
   template <bool V2>
   friend class Evaluator;
@@ -70,24 +82,27 @@ class Activation : public ::google::api::expr::runtime::BaseActivation {
   Memoizer<std::map<std::string, std::string>> envs_;
   Memoizer<uid_t> euid_;
   Memoizer<std::string> cwd_;
+  Memoizer<std::string> path_;
+  Memoizer<std::vector<AncestorT>> ancestors_;
+  Memoizer<std::vector<FileDescriptorT>> fds_;
 
   bool IsResultCacheable() const;
 
   static ::cel::Type CELType(google::protobuf::FieldDescriptor::CppType type,
-                             const google::protobuf::Descriptor *messageType);
+                             const google::protobuf::Descriptor* messageType);
 
   template <typename T>
-  static ::google::api::expr::runtime::CelValue CELValue(const T &v,
-                                                         google::protobuf::Arena *arena);
+  static ::google::api::expr::runtime::CelValue CELValue(const T& v,
+                                                         google::protobuf::Arena* arena);
   template <typename T>
-  static ::google::api::expr::runtime::CelValue CELValue(const std::vector<T> &v,
-                                                         google::protobuf::Arena *arena);
+  static ::google::api::expr::runtime::CelValue CELValue(const std::vector<T>& v,
+                                                         google::protobuf::Arena* arena);
   template <typename K, typename V>
-  static ::google::api::expr::runtime::CelValue CELValue(const std::map<K, V> &v,
-                                                         google::protobuf::Arena *arena);
+  static ::google::api::expr::runtime::CelValue CELValue(const std::map<K, V>& v,
+                                                         google::protobuf::Arena* arena);
 };
 
 }  // namespace cel
 }  // namespace santa
 
-#endif
+#endif  // SANTA_COMMON_CEL_ACTIVATION_H

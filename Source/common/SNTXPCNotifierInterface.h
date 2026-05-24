@@ -1,11 +1,11 @@
 /// Copyright 2015 Google Inc. All rights reserved.
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -27,25 +27,26 @@
 
 /// Protocol implemented by SantaGUI and utilized by santad
 @protocol SNTNotifierXPC
-- (void)postBlockNotification:(SNTStoredExecutionEvent *)event
-            withCustomMessage:(NSString *)message
-                    customURL:(NSString *)url
-                  configState:(SNTConfigState *)configState
+- (void)postBlockNotification:(SNTStoredExecutionEvent*)event
+            withCustomMessage:(NSString*)message
+                    customURL:(NSString*)url
+                  configState:(SNTConfigState*)configState
                      andReply:(void (^)(BOOL authenticated))reply;
-- (void)postUSBBlockNotification:(SNTDeviceEvent *)event;
-- (void)postNetworkMountNotification:(SNTStoredNetworkMountEvent *)event
-                        configBundle:(SNTConfigBundle *)configBundle;
-- (void)postFileAccessBlockNotification:(SNTStoredFileAccessEvent *)event
-                          customMessage:(NSString *)message
-                              customURL:(NSString *)url
-                             customText:(NSString *)text
-                            configState:(SNTConfigState *)configState;
+- (void)postUSBBlockNotification:(SNTDeviceEvent*)event configBundle:(SNTConfigBundle*)configBundle;
+- (void)postNetworkMountNotification:(SNTStoredNetworkMountEvent*)event
+                        configBundle:(SNTConfigBundle*)configBundle;
+- (void)postFileAccessBlockNotification:(SNTStoredFileAccessEvent*)event
+                          customMessage:(NSString*)message
+                              customURL:(NSString*)url
+                             customText:(NSString*)text
+                            configState:(SNTConfigState*)configState;
 - (void)postClientModeNotification:(SNTClientMode)clientmode;
-- (void)postRuleSyncNotificationForApplication:(NSString *)app;
+- (void)postRuleSyncNotificationForApplication:(NSString*)app;
 - (void)authorizeTemporaryMonitorMode:(void (^)(BOOL authenticated))reply;
-- (void)enterTemporaryMonitorMode:(NSDate *)expiration;
+- (void)enterTemporaryMonitorMode:(NSDate*)expiration;
 - (void)leaveTemporaryMonitorMode;
 - (void)temporaryMonitorModePolicyAvailable:(BOOL)available;
+- (void)setNetworkExtensionFilterEnabled:(BOOL)enabled reply:(void (^)(BOOL success))reply;
 @end
 
 @interface SNTXPCNotifierInterface : NSObject
@@ -54,6 +55,6 @@
 ///  @return an initialized NSXPCInterface for the SNTNotifierXPC protocol.
 ///  Ensures any methods that accept custom classes as arguments are set-up before returning
 ///
-+ (NSXPCInterface *)notifierInterface;
++ (NSXPCInterface*)notifierInterface;
 
 @end

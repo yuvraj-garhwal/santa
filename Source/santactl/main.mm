@@ -1,16 +1,17 @@
 /// Copyright 2015 Google Inc. All rights reserved.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import <Foundation/Foundation.h>
 
@@ -28,23 +29,23 @@ void print_usage() {
   printf("Usage: santactl:\n%s\n", [[SNTCommandController usage] UTF8String]);
 }
 
-void print_unknown_command(NSString *commandName) {
+void print_unknown_command(NSString* commandName) {
   printf("Unknown command: %s\n", [commandName UTF8String]);
 }
 
-void print_string(NSString *string) {
+void print_string(NSString* string) {
   printf("%s\n", [string UTF8String]);
 }
 
-int main(int argc, const char *argv[]) {
+int main(int argc, const char* argv[]) {
   // Do not buffer stdout
   setbuf(stdout, NULL);
 
   @autoreleasepool {
-    NSMutableArray *arguments = [[[NSProcessInfo processInfo] arguments] mutableCopy];
+    NSMutableArray* arguments = [[[NSProcessInfo processInfo] arguments] mutableCopy];
     [arguments removeObjectAtIndex:0];
 
-    NSString *commandName = [SNTCommandController resolveCommandName:[arguments firstObject]];
+    NSString* commandName = [SNTCommandController resolveCommandName:[arguments firstObject]];
     if (!commandName || [commandName isEqualToString:@"usage"] ||
         [commandName isEqualToString:@"commands"]) {
       print_usage();

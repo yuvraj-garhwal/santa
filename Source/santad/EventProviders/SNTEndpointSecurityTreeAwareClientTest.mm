@@ -4,7 +4,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -21,8 +21,8 @@
 #include <gtest/gtest.h>
 
 #include "Source/common/TestUtils.h"
-#include "Source/santad/EventProviders/EndpointSecurity/Message.h"
-#include "Source/santad/EventProviders/EndpointSecurity/MockEndpointSecurityAPI.h"
+#include "Source/common/es/Message.h"
+#include "Source/common/es/MockEndpointSecurityAPI.h"
 #include "Source/santad/Metrics.h"
 
 using santa::Message;
@@ -41,7 +41,7 @@ using santa::Processor;
   auto mockESApi = std::make_shared<MockEndpointSecurityAPI>();
   EXPECT_CALL(*mockESApi, Subscribe).WillRepeatedly(testing::Return(true));
 
-  SNTEndpointSecurityTreeAwareClient *treeClient =
+  SNTEndpointSecurityTreeAwareClient* treeClient =
       [[SNTEndpointSecurityTreeAwareClient alloc] initWithESAPI:mockESApi
                                                         metrics:nullptr
                                                       processor:Processor::kUnknown
@@ -91,7 +91,7 @@ using santa::Processor;
 
   // Check that tree aware clients that only subscribe to a subset of forced events
   // return appropriately from handleContextMessage based on which events for force-added.
-  SNTEndpointSecurityTreeAwareClient *treeClient =
+  SNTEndpointSecurityTreeAwareClient* treeClient =
       [[SNTEndpointSecurityTreeAwareClient alloc] initWithESAPI:mockESApi
                                                         metrics:nullptr
                                                       processor:Processor::kUnknown

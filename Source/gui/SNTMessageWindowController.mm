@@ -1,10 +1,10 @@
-/// Copyright 2024 North Pole Security, Inc.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -20,8 +20,8 @@
 
 @implementation SNTMessageWindowController
 
-+ (NSWindow *)defaultWindow {
-  NSWindow *window =
++ (NSWindow*)defaultWindow {
+  NSWindow* window =
       [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 0, 0)
                                   styleMask:NSWindowStyleMaskClosable | NSWindowStyleMaskResizable |
                                             NSWindowStyleMaskTitled
@@ -39,10 +39,16 @@
 }
 
 - (IBAction)showWindow:(id)sender {
-  [self.window setLevel:NSPopUpMenuWindowLevel];
+  [self.window setLevel:NSModalPanelWindowLevel];
   [self.window setMovableByWindowBackground:YES];
-  [self.window makeKeyAndOrderFront:sender];
+
+  // Force layout so NSHostingController sizes the window to fit the SwiftUI content
+  // before it becomes visible. Without this, the window briefly appears too small then
+  // snaps to the correct size once SwiftUI layout completes.
+  [self.window layoutIfNeeded];
   [self.window center];
+
+  [self.window makeKeyAndOrderFront:sender];
   [NSApp activateIgnoringOtherApps:YES];
 }
 
@@ -51,7 +57,7 @@
   [self.window close];
 }
 
-- (void)windowWillClose:(NSNotification *)notification {
+- (void)windowWillClose:(NSNotification*)notification {
   if (!self.delegate) return;
 
   if (self.silenceFutureNotificationsPeriod) {
@@ -62,14 +68,14 @@
   }
 }
 
-- (void)windowDidResize:(NSNotification *)notification {
+- (void)windowDidResize:(NSNotification*)notification {
   if (!self.hasBeenCentered) {
     [self.window center];
     self.hasBeenCentered = YES;
   }
 }
 
-- (NSString *)messageHash {
+- (NSString*)messageHash {
   [self doesNotRecognizeSelector:_cmd];
   return nil;
 }

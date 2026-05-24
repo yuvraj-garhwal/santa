@@ -1,20 +1,38 @@
 /// Copyright 2017 Google Inc. All rights reserved.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
 #import "MOLXPCConnection.h"
 
-#import "Source/common/MOLCodesignChecker.h"
+#import <Security/Security.h>
+
+#import "Source/common/ScopedCFTypeRef.h"
+
+// Private NSXPCConnection selector that returns the kernel-stamped audit
+// token captured when the connection was established. It has been stable
+// since macOS 10.7 and is used broadly inside and outside Apple. We prefer
+// it to pid-based task_name_for_pid lookups because it is race-free with
+// respect to pid reuse — the token is the one the kernel put on the
+// connection bootstrap message, not something we look up at call time.
+@interface NSXPCConnection (SantaPrivate)
+- (audit_token_t)auditToken;
+@end
+
+static NSString* const kDefaultCodeSigningRequirement =
+    @"anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and "
+    @"certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate "
+    @"leaf[subject.OU] = \"ZMCG7MLDV9\"";
 
 /**
  Protocol used during connection establishment, @see MOLXPCConnectionInterface
@@ -43,45 +61,125 @@
 @end
 
 @interface MOLXPCConnection ()
-@property NSXPCInterface *validationInterface;
+@property NSXPCInterface* validationInterface;
 
 /// The XPC listener (server only).
-@property NSXPCListener *listenerObject;
+@property NSXPCListener* listenerObject;
 
 /// The current connection object (client only).
-@property NSXPCConnection *currentConnection;
+@property NSXPCConnection* currentConnection;
 @end
 
 @implementation MOLXPCConnection
 
+// Snapshot a block property into a local variable and call it if non-nil.
+// This avoids a TOCTOU race where the property could be nilled by another
+// thread between a nil-check and the invocation, which would crash when
+// trying to invoke a NULL block.
+static inline void SafeCallBlock(void (^_Nullable block)(void)) {
+  if (block) block();
+}
+
 #pragma mark Initializers
 
-- (instancetype)initServerWithListener:(NSXPCListener *)listener {
+// Returns the designated requirement of the current process with the identifier
+// clause removed. The identifier includes the signing ID which differs between
+// binaries, so leaving it in would prevent cross-process XPC communication.
+using santa::ScopedCFTypeRef;
+
+static NSString* CopyDefaultCodeSigningRequirement(void) {
+#ifdef SANTAADHOC
+  // Adhoc-signed builds have no team identifier, so the production
+  // requirement (which pins the OU to ZMCG7MLDV9) can never match. Return
+  // nil to skip the requirement entirely — only safe because adhoc builds
+  // are intended for SIP-disabled dev/test machines.
+  return nil;
+#else
+  ScopedCFTypeRef<SecCodeRef> code;
+  OSStatus status = SecCodeCopySelf(kSecCSDefaultFlags, code.InitializeInto());
+  if (status != errSecSuccess) return kDefaultCodeSigningRequirement;
+
+  ScopedCFTypeRef<SecRequirementRef> requirement;
+  status = SecCodeCopyDesignatedRequirement((SecStaticCodeRef)code.Unsafe(), kSecCSDefaultFlags,
+                                            requirement.InitializeInto());
+  if (status != errSecSuccess) return kDefaultCodeSigningRequirement;
+
+  ScopedCFTypeRef<CFStringRef> requirementString;
+  status = SecRequirementCopyString(requirement.Unsafe(), kSecCSDefaultFlags,
+                                    requirementString.InitializeInto());
+  if (status != errSecSuccess) return kDefaultCodeSigningRequirement;
+
+  NSString* reqStr = requirementString.BridgeRelease<NSString*>();
+
+  // The identifier clause is always at the start: identifier "com.example.app" and ...
+  // Remove it so that different binaries signed by the same certificate can communicate.
+  NSRegularExpression* regex =
+      [NSRegularExpression regularExpressionWithPattern:@"^identifier\\s+\"[^\"]*\"\\s+and\\s+"
+                                                options:0
+                                                  error:nil];
+  NSString* result = [regex stringByReplacingMatchesInString:reqStr
+                                                     options:0
+                                                       range:NSMakeRange(0, reqStr.length)
+                                                withTemplate:@""];
+  if ([result isEqualToString:reqStr] || result.length == 0) return kDefaultCodeSigningRequirement;
+  return result;
+#endif
+}
+
+- (instancetype)initServerWithListener:(NSXPCListener*)listener {
+  return [self initServerWithListener:listener
+               codeSigningRequirement:CopyDefaultCodeSigningRequirement()];
+}
+
+- (instancetype)initServerWithListener:(NSXPCListener*)listener
+                codeSigningRequirement:(NSString*)requirement {
   self = [super init];
   if (self) {
     _listenerObject = listener;
     _validationInterface =
         [NSXPCInterface interfaceWithProtocol:@protocol(MOLXPCConnectionProtocol)];
+    _codeSigningRequirement = [requirement copy];
   }
   return self;
 }
 
-- (instancetype)initServerWithName:(NSString *)name {
-  return [self initServerWithListener:[[NSXPCListener alloc] initWithMachServiceName:name]];
+- (instancetype)initServerWithName:(NSString*)name {
+  return [self initServerWithListener:[[NSXPCListener alloc] initWithMachServiceName:name]
+               codeSigningRequirement:CopyDefaultCodeSigningRequirement()];
 }
 
-- (instancetype)initClientWithListener:(NSXPCListenerEndpoint *)listener {
+- (instancetype)initServerWithName:(NSString*)name codeSigningRequirement:(NSString*)requirement {
+  return [self initServerWithListener:[[NSXPCListener alloc] initWithMachServiceName:name]
+               codeSigningRequirement:requirement];
+}
+
+- (instancetype)initClientWithListener:(NSXPCListenerEndpoint*)listener {
+  return [self initClientWithListener:listener
+               codeSigningRequirement:CopyDefaultCodeSigningRequirement()];
+}
+
+- (instancetype)initClientWithListener:(NSXPCListenerEndpoint*)listener
+                codeSigningRequirement:(NSString*)requirement {
   self = [super init];
   if (self) {
     _currentConnection = [[NSXPCConnection alloc] initWithListenerEndpoint:listener];
     if (!_currentConnection) return nil;
     _validationInterface =
         [NSXPCInterface interfaceWithProtocol:@protocol(MOLXPCConnectionProtocol)];
+    _codeSigningRequirement = [requirement copy];
   }
   return self;
 }
 
-- (instancetype)initClientWithName:(NSString *)name privileged:(BOOL)privileged {
+- (instancetype)initClientWithName:(NSString*)name privileged:(BOOL)privileged {
+  return [self initClientWithName:name
+                       privileged:privileged
+           codeSigningRequirement:CopyDefaultCodeSigningRequirement()];
+}
+
+- (instancetype)initClientWithName:(NSString*)name
+                        privileged:(BOOL)privileged
+            codeSigningRequirement:(NSString*)requirement {
   self = [super init];
   if (self) {
     NSXPCConnectionOptions options = (privileged ? NSXPCConnectionPrivileged : 0);
@@ -89,17 +187,25 @@
     if (!_currentConnection) return nil;
     _validationInterface =
         [NSXPCInterface interfaceWithProtocol:@protocol(MOLXPCConnectionProtocol)];
+    _codeSigningRequirement = [requirement copy];
   }
   return self;
 }
 
-- (instancetype)initClientWithServiceName:(NSString *)name {
+- (instancetype)initClientWithServiceName:(NSString*)name {
+  return [self initClientWithServiceName:name
+                  codeSigningRequirement:CopyDefaultCodeSigningRequirement()];
+}
+
+- (instancetype)initClientWithServiceName:(NSString*)name
+                   codeSigningRequirement:(NSString*)requirement {
   self = [super init];
   if (self) {
     _currentConnection = [[NSXPCConnection alloc] initWithServiceName:name];
     if (!_currentConnection) return nil;
     _validationInterface =
         [NSXPCInterface interfaceWithProtocol:@protocol(MOLXPCConnectionProtocol)];
+    _codeSigningRequirement = [requirement copy];
   }
   return self;
 }
@@ -130,8 +236,11 @@
       if (self.currentConnection.remoteObjectInterface != self.validationInterface) {
         self.currentConnection.remoteObjectInterface = nil;
       }
-      if (self.invalidationHandler) self.invalidationHandler();
+      SafeCallBlock(self.invalidationHandler);
     };
+    if (self.codeSigningRequirement) {
+      [self.currentConnection setCodeSigningRequirement:self.codeSigningRequirement];
+    }
     [self.currentConnection resume];
     [[self.currentConnection remoteObjectProxy] connectWithReply:^{
       STRONGIFY(self);
@@ -140,7 +249,7 @@
       self.currentConnection.remoteObjectInterface = self.remoteInterface;
       [self.currentConnection resume];
       dispatch_semaphore_signal(sema);
-      if (self.acceptedHandler) self.acceptedHandler();
+      SafeCallBlock(self.acceptedHandler);
     }];
     if (dispatch_semaphore_wait(sema, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) {
       // This is unusual - as we're not inside a block - but necessary in case the caller sets an
@@ -156,10 +265,10 @@
   }
 }
 
-- (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
+- (BOOL)listener:(NSXPCListener*)listener shouldAcceptNewConnection:(NSXPCConnection*)connection {
   // Fail this connection if it's from an unprivileged user and we have been
   // configured to only allow root/admins
-  NSXPCInterface *interface;
+  NSXPCInterface* interface;
   if (connection.effectiveUserIdentifier == 0) {
     interface = self.privilegedInterface;
   } else {
@@ -168,16 +277,14 @@
 
   if (!interface) return NO;
 
-  pid_t pid = connection.processIdentifier;
-  MOLCodesignChecker *otherCS = [[MOLCodesignChecker alloc] initWithPID:pid];
-  if (![otherCS signingInformationMatches:[[MOLCodesignChecker alloc] initWithSelf]]) {
-    return NO;
+  if (self.codeSigningRequirement) {
+    [connection setCodeSigningRequirement:self.codeSigningRequirement];
   }
 
-  // The client passed the code signature check, now we need to resume the listener and
+  // The code signature requirement is set, now we need to resume the listener and
   // return YES so that the client can send the connectWithReply message. Once the client does
   // we reset the connection's exportedInterface and exportedObject.
-  MOLXPCConnectionInterface *ci = [[MOLXPCConnectionInterface alloc] init];
+  MOLXPCConnectionInterface* ci = [[MOLXPCConnectionInterface alloc] init];
   WEAKIFY(self);
   WEAKIFY(connection);
   ci.block = ^{
@@ -185,14 +292,14 @@
     STRONGIFY(connection);
     [connection suspend];
     connection.invalidationHandler = connection.interruptionHandler = ^{
-      if (self.invalidationHandler) self.invalidationHandler();
+      SafeCallBlock(self.invalidationHandler);
     };
     connection.exportedInterface = interface;
     connection.exportedObject = self.exportedObject;
     [connection resume];
 
     // The connection is now established.
-    if (self.acceptedHandler) self.acceptedHandler();
+    SafeCallBlock(self.acceptedHandler);
   };
   connection.exportedInterface = self.validationInterface;
   connection.exportedObject = ci;
@@ -203,7 +310,7 @@
 
 - (id)remoteObjectProxy {
   if (self.isConnected) {
-    return [self.currentConnection remoteObjectProxyWithErrorHandler:^(NSError *error) {
+    return [self.currentConnection remoteObjectProxyWithErrorHandler:^(NSError* error) {
       [self.currentConnection invalidate];
     }];
   }
@@ -212,7 +319,7 @@
 
 - (id)synchronousRemoteObjectProxy {
   if (self.isConnected) {
-    return [self.currentConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) {
+    return [self.currentConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError* error) {
       [self.currentConnection invalidate];
     }];
   }
@@ -233,6 +340,15 @@
   } else if (self.listenerObject) {
     [self.listenerObject invalidate];
   }
+}
+
++ (audit_token_t)currentPeerAuditToken {
+  NSXPCConnection* current = [NSXPCConnection currentConnection];
+  if (!current) return audit_token_t{};
+
+  SEL sel = @selector(auditToken);
+  if (![current respondsToSelector:sel]) return audit_token_t{};
+  return [current auditToken];
 }
 
 @end

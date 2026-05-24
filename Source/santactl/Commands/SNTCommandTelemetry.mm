@@ -12,9 +12,6 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-// This command currently only exists in debug builds
-#ifdef DEBUG
-
 #import "Source/santactl/SNTCommand.h"
 
 #import "Source/common/MOLXPCConnection.h"
@@ -37,18 +34,22 @@ REGISTER_COMMAND_NAME(@"telemetry")
   return YES;
 }
 
-+ (NSString *)shortHelpText {
++ (NSString*)shortHelpText {
   return @"Interact with Santa telemetry.";
 }
 
-+ (NSString *)longHelpText {
++ (NSString*)longHelpText {
   return (@"Usage: santactl telemetry [options]\n"
           @"  One of:\n"
           @"    --export: Export current telemetry.\n"
           @"\n");
 }
 
-- (void)runWithArguments:(NSArray *)arguments {
++ (BOOL)isHidden {
+  return YES;
+}
+
+- (void)runWithArguments:(NSArray*)arguments {
   if (!arguments.count) {
     [self printErrorUsageAndExit:@"No arguments"];
   }
@@ -62,7 +63,7 @@ REGISTER_COMMAND_NAME(@"telemetry")
 
   // Parse arguments
   for (NSUInteger i = 0; i < arguments.count; ++i) {
-    NSString *arg = arguments[i];
+    NSString* arg = arguments[i];
 
     if ([arg caseInsensitiveCompare:@"--export"] == NSOrderedSame) {
       operation = TelemetryOperation::kExport;
@@ -107,5 +108,3 @@ REGISTER_COMMAND_NAME(@"telemetry")
 }
 
 @end
-
-#endif  // DEBUG

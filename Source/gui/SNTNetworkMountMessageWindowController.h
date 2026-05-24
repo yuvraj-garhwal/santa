@@ -1,4 +1,4 @@
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
@@ -20,10 +20,10 @@
 
 @interface SNTNetworkMountMessageWindowController : SNTMessageWindowController <NSWindowDelegate>
 
-@property(readonly) SNTStoredNetworkMountEvent *event;
-@property(readonly) SNTConfigBundle *configBundle;
+@property(readonly) SNTStoredNetworkMountEvent* event;
+@property(readonly) SNTConfigBundle* configBundle;
 
-- (instancetype)initWithEvent:(SNTStoredNetworkMountEvent *)event
-                 configBundle:(SNTConfigBundle *)configBundle;
+- (instancetype)initWithEvent:(SNTStoredNetworkMountEvent*)event
+                 configBundle:(SNTConfigBundle*)configBundle;
 
 @end

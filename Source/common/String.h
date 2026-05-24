@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -13,8 +13,8 @@
 /// See the License for the specific language governing permissions and
 /// limitations under the License.
 
-#ifndef SANTA__COMMON__STRING_H
-#define SANTA__COMMON__STRING_H
+#ifndef SANTA_COMMON_STRING_H
+#define SANTA_COMMON_STRING_H
 
 #include <EndpointSecurity/ESTypes.h>
 #import <Foundation/Foundation.h>
@@ -26,27 +26,27 @@
 
 namespace santa {
 
-static inline std::string_view NSStringToUTF8StringView(NSString *str) {
+static inline std::string_view NSStringToUTF8StringView(NSString* str) {
   return std::string_view(str.UTF8String, [str lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
 }
 
-static inline std::string NSStringToUTF8String(NSString *str) {
+static inline std::string NSStringToUTF8String(NSString* str) {
   return std::string(str.UTF8String, [str lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
 }
 
-static inline NSString *StringToNSString(const std::string &str) {
+static inline NSString* StringToNSString(const std::string& str) {
   return [NSString stringWithUTF8String:str.c_str()];
 }
 
-static inline NSString *StringToNSString(const char *str) {
+static inline NSString* StringToNSString(const char* str) {
   return [NSString stringWithUTF8String:str];
 }
 
-static inline NSString *StringToNSString(std::string_view str) {
+static inline NSString* StringToNSString(std::string_view str) {
   return [NSString stringWithUTF8String:str.data()];
 }
 
-static inline NSString *OptionalStringToNSString(const std::optional<std::string> &optional_str) {
+static inline NSString* OptionalStringToNSString(const std::optional<std::string>& optional_str) {
   std::string str = optional_str.value_or("");
   if (str.length() == 0) {
     return nil;
@@ -59,11 +59,20 @@ static inline std::string_view StringTokenToStringView(es_string_token_t es_str)
   return std::string_view(es_str.data, es_str.length);
 }
 
-static inline NSString *StringTokenToNSString(es_string_token_t es_str) {
-  return StringToNSString(es_str.data);
+static inline std::string StringTokenToString(es_string_token_t es_str) {
+  return std::string(es_str.data, es_str.length);
 }
 
-static inline std::string BufToHexString(const uint8_t *buf, size_t bufsize) {
+static inline NSString* StringTokenToNSString(es_string_token_t es_str) {
+  if (es_str.length == 0) {
+    return nil;
+  }
+  return [[NSString alloc] initWithBytes:es_str.data
+                                  length:es_str.length
+                                encoding:NSUTF8StringEncoding];
+}
+
+static inline std::string BufToHexString(const uint8_t* buf, size_t bufsize) {
   static constexpr char hex_chars[] = "0123456789abcdef";
 
   if (!buf) {
@@ -81,8 +90,8 @@ static inline std::string BufToHexString(const uint8_t *buf, size_t bufsize) {
   return hex_str;
 }
 
-static inline std::string BufToHexString(NSData *data) {
-  return BufToHexString(static_cast<const uint8_t *>(data.bytes), data.length);
+static inline std::string BufToHexString(NSData* data) {
+  return BufToHexString(static_cast<const uint8_t*>(data.bytes), data.length);
 }
 
 static inline std::vector<uint8_t> HexStringToBuf(std::string_view str) {
@@ -102,10 +111,10 @@ static inline std::vector<uint8_t> HexStringToBuf(std::string_view str) {
   return bytes;
 }
 
-static inline std::vector<uint8_t> HexStringToBuf(NSString *str) {
+static inline std::vector<uint8_t> HexStringToBuf(NSString* str) {
   return HexStringToBuf(NSStringToUTF8StringView(str));
 }
 
 }  // namespace santa
 
-#endif
+#endif  // SANTA_COMMON_STRING_H

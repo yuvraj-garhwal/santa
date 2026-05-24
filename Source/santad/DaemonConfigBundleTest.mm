@@ -1,10 +1,10 @@
-/// Copyright 2025 North Pole Security, Inc.
+/// Copyright 2026 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -24,11 +24,11 @@
 @implementation DaemonConfigBundleTest
 
 - (void)testNetworkMountConfigBundle {
-  __block XCTestExpectation *exp = [self expectationWithDescription:@"Result Blocks"];
+  __block XCTestExpectation* exp = [self expectationWithDescription:@"Result Blocks"];
   exp.expectedFulfillmentCount = 2;
-  SNTConfigBundle *bundle;
+  SNTConfigBundle* bundle;
 
-  SNTConfigurator *configurator = [SNTConfigurator configurator];
+  SNTConfigurator* configurator = [SNTConfigurator configurator];
   id mockConfigurator = OCMPartialMock(configurator);
 
   OCMExpect([mockConfigurator enableNotificationSilences]).andReturn(YES);
@@ -36,10 +36,30 @@
 
   bundle = santa::NetworkMountConfigBundle(mockConfigurator);
 
-  [bundle bannedNetworkMountBlockMessage:^(NSString *val) {
+  [bundle bannedNetworkMountBlockMessage:^(NSString* val) {
     XCTAssertEqualObjects(val, @"this has been banned");
     [exp fulfill];
   }];
+
+  [bundle enableNotificationSilences:^(BOOL val) {
+    XCTAssertTrue(val);
+    [exp fulfill];
+  }];
+
+  // Low timeout because code above is synchronous
+  [self waitForExpectationsWithTimeout:0.1 handler:NULL];
+}
+
+- (void)testUSBMountConfigBundle {
+  __block XCTestExpectation* exp = [self expectationWithDescription:@"Result Block"];
+  SNTConfigBundle* bundle;
+
+  SNTConfigurator* configurator = [SNTConfigurator configurator];
+  id mockConfigurator = OCMPartialMock(configurator);
+
+  OCMExpect([mockConfigurator enableNotificationSilences]).andReturn(YES);
+
+  bundle = santa::USBMountConfigBundle(mockConfigurator);
 
   [bundle enableNotificationSilences:^(BOOL val) {
     XCTAssertTrue(val);

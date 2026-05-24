@@ -22,7 +22,6 @@ const config: Config = {
   projectName: "santa",
 
   onBrokenLinks: "throw",
-  onBrokenMarkdownLinks: "warn",
 
   // Analytics scripts
   scripts: [
@@ -32,6 +31,9 @@ const config: Config = {
 
   markdown: {
     mermaid: true,
+    hooks: {
+      onBrokenMarkdownLinks: "warn",
+    },
   },
 
   themes: ["@docusaurus/theme-mermaid"],
@@ -71,6 +73,10 @@ const config: Config = {
           {
             to: "/features/binary-authorization#client-mode",
             from: "/concepts/mode.html",
+          },
+          {
+            to: "/features/removable-media-blocking",
+            from: "/features/usb-sd-blocking",
           },
         ],
       },

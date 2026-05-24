@@ -1,19 +1,20 @@
 /// Copyright 2022 Google Inc. All rights reserved.
+/// Copyright 2025 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///    http://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
-///    Unless required by applicable law or agreed to in writing, software
-///    distributed under the License is distributed on an "AS IS" BASIS,
-///    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-///    See the License for the specific language governing permissions and
-///    limitations under the License.
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
 
-#ifndef SANTA__COMMON__TESTUTILS_H
-#define SANTA__COMMON__TESTUTILS_H
+#ifndef SANTA_COMMON_TESTUTILS_H
+#define SANTA_COMMON_TESTUTILS_H
 
 #include <EndpointSecurity/EndpointSecurity.h>
 #import <XCTest/XCTest.h>
@@ -73,7 +74,7 @@
 void SleepMS(long ms);
 
 // Helper to construct strings of a given length
-NSString *RepeatedString(NSString *str, NSUInteger len);
+NSString* RepeatedString(NSString* str, NSUInteger len);
 
 //
 // Helpers to construct various ES structs
@@ -92,14 +93,14 @@ audit_token_t MakeAuditToken(pid_t pid, pid_t pidver);
 ///   values across the members.
 struct stat MakeStat(int offset = 0);
 
-es_string_token_t MakeESStringToken(const char *s);
-es_file_t MakeESFile(const char *path, struct stat sb = MakeStat());
-es_process_t MakeESProcess(es_file_t *file, audit_token_t tok = {}, audit_token_t parent_tok = {});
-es_message_t MakeESMessage(es_event_type_t et, es_process_t *proc,
+es_string_token_t MakeESStringToken(const char* s);
+es_file_t MakeESFile(const char* path, struct stat sb = MakeStat());
+es_process_t MakeESProcess(es_file_t* file, audit_token_t tok = {}, audit_token_t parent_tok = {});
+es_message_t MakeESMessage(es_event_type_t et, es_process_t* proc,
                            ActionType action_type = ActionType::Notify,
                            uint64_t future_deadline_ms = 100000);
 
 uint32_t MaxSupportedESMessageVersionForCurrentOS();
 uint32_t MinSupportedESMessageVersion(es_event_type_t event_type);
 
-#endif
+#endif  // SANTA_COMMON_TESTUTILS_H

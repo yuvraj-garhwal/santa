@@ -5,7 +5,7 @@
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -15,7 +15,12 @@
 
 #import "Source/common/SNTRuleIdentifiers.h"
 
+#include <Kernel/kern/cs_blobs.h>
+
+#include <vector>
+
 #import "Source/common/CoderMacros.h"
+#include "Source/common/String.h"
 
 @implementation SNTRuleIdentifiers
 
@@ -27,17 +32,19 @@
     _signingID = identifiers.signingID;
     _certificateSHA256 = identifiers.certificateSHA256;
     _teamID = identifiers.teamID;
+    _bundleID = identifiers.bundleID;
   }
   return self;
 }
 
 - (instancetype)initWithRuleIdentifiers:(struct RuleIdentifiers)ri
                        andSigningStatus:(SNTSigningStatus)signingStatus {
-  NSString *cdhash;
-  NSString *binarySHA256;
-  NSString *signingID;
-  NSString *certificateSHA256;
-  NSString *teamID;
+  NSString* cdhash;
+  NSString* binarySHA256;
+  NSString* signingID;
+  NSString* certificateSHA256;
+  NSString* teamID;
+  NSString* bundleID;
 
   // Waterfall thru the signing status in order of most-to-least permissive
   // in terms of identifiers allowed for policy match search. Fields from
@@ -55,6 +62,11 @@
     case SNTSigningStatusProduction:
       signingID = ri.signingID;
       teamID = ri.teamID;
+      // BundleID rules are only honored for production-signed code. The
+      // CFBundleIdentifier itself is attacker-controlled, but the composite
+      // key requires a real TeamID prefix, so a fake bundle.id from a
+      // different team will not match a rule for the real team.
+      bundleID = ri.bundleID;
       OS_FALLTHROUGH;
     case SNTSigningStatusDevelopment:
       certificateSHA256 = ri.certificateSHA256;
@@ -76,7 +88,15 @@
                                            .signingID = signingID,
                                            .certificateSHA256 = certificateSHA256,
                                            .teamID = teamID,
+                                           .bundleID = bundleID,
                                        }];
+}
+
+- (NSData*)cdhashBytes {
+  if (self.cdhash.length != CS_CDHASH_LEN * 2) return nil;
+  std::vector<uint8_t> buf = santa::HexStringToBuf(self.cdhash);
+  if (buf.size() != CS_CDHASH_LEN) return nil;
+  return [NSData dataWithBytes:buf.data() length:buf.size()];
 }
 
 - (struct RuleIdentifiers)toStruct {
@@ -84,7 +104,8 @@
                                   .binarySHA256 = self.binarySHA256,
                                   .signingID = self.signingID,
                                   .certificateSHA256 = self.certificateSHA256,
-                                  .teamID = self.teamID};
+                                  .teamID = self.teamID,
+                                  .bundleID = self.bundleID};
 }
 
 #pragma mark NSSecureCoding
@@ -93,7 +114,7 @@
   return YES;
 }
 
-- (instancetype)initWithCoder:(NSCoder *)decoder {
+- (instancetype)initWithCoder:(NSCoder*)decoder {
   self = [self init];
   if (self) {
     DECODE(decoder, cdhash, NSString);
@@ -101,16 +122,18 @@
     DECODE(decoder, signingID, NSString);
     DECODE(decoder, certificateSHA256, NSString);
     DECODE(decoder, teamID, NSString);
+    DECODE(decoder, bundleID, NSString);
   }
   return self;
 }
 
-- (void)encodeWithCoder:(NSCoder *)coder {
+- (void)encodeWithCoder:(NSCoder*)coder {
   ENCODE(coder, cdhash);
   ENCODE(coder, binarySHA256);
   ENCODE(coder, signingID);
   ENCODE(coder, certificateSHA256);
   ENCODE(coder, teamID);
+  ENCODE(coder, bundleID);
 }
 
 @end

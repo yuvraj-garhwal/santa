@@ -1,16 +1,43 @@
+/// Copyright 2024 North Pole Security, Inc.
+///
+/// Licensed under the Apache License, Version 2.0 (the "License");
+/// you may not use this file except in compliance with the License.
+/// You may obtain a copy of the License at
+///
+///     http://www.apache.org/licenses/LICENSE-2.0
+///
+/// Unless required by applicable law or agreed to in writing, software
+/// distributed under the License is distributed on an "AS IS" BASIS,
+/// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+/// See the License for the specific language governing permissions and
+/// limitations under the License.
+
 import SwiftUI
 
+import santa_common_SNTConfigBundle
 import santa_common_SNTConfigurator
 import santa_gui_SNTAuthorizationHelper
+
+extension SNTConfigBundle {
+  // The value of `enableNotificationSilences`, defaulting to true when the
+  // bundle did not carry an explicit value.
+  public func notificationSilencesEnabled() -> Bool {
+    var enabled = true
+    self.enableNotificationSilences { val in
+      enabled = val
+    }
+    return enabled
+  }
+}
 
 public let MAX_OUTER_VIEW_WIDTH = 560.0
 public let MAX_OUTER_VIEW_HEIGHT = 340.0
 
 extension Date {
-  public static var overrideDate: Date = Date()
+  public static var overrideDate: Date? = nil
 
   public static func now() -> Date {
-    return overrideDate
+    return overrideDate ?? Date()
   }
 }
 
@@ -154,6 +181,12 @@ public let NotificationSilencePeriods: [TimeInterval] = [86400, 604800, 2_678_40
 public struct SNTNotificationSilenceView: View {
   @Binding var silence: Bool
   @Binding var period: TimeInterval
+  // Accept fully-built Text views so callers retain control over the literal
+  // string passed to Text(_:) — that's what `genstrings -SwiftUI` extracts for
+  // Localizable.strings. Passing a LocalizedStringKey through a parameter
+  // hides the literal from genstrings and produces "extraneous" keys.
+  let labelBefore: Text
+  let labelAfter: Text
 
   let dateFormatter: DateComponentsFormatter = {
     let df = DateComponentsFormatter()
@@ -162,9 +195,16 @@ public struct SNTNotificationSilenceView: View {
     return df
   }()
 
-  public init(silence: Binding<Bool>, period: Binding<TimeInterval>) {
+  public init(
+    silence: Binding<Bool>,
+    period: Binding<TimeInterval>,
+    labelBefore: Text = Text("Label before time period picker (application)"),
+    labelAfter: Text = Text("Label after time period picker (application)")
+  ) {
     _silence = silence
     _period = period
+    self.labelBefore = labelBefore
+    self.labelAfter = labelAfter
   }
 
   public var body: some View {
@@ -180,14 +220,14 @@ public struct SNTNotificationSilenceView: View {
 
     Toggle(isOn: $silence) {
       HStack(spacing: 5.0) {
-        Text("Label before time period picker").font(Font.system(size: 11.0))
+        labelBefore.font(Font.system(size: 11.0))
         Picker("", selection: pi) {
           ForEach(NotificationSilencePeriods, id: \.self) { period in
             let text = dateFormatter.string(from: period) ?? "unknown"
             Text(text).font(Font.system(size: 11.0))
           }
         }.fixedSize()
-        Text("Label after time period picker").font(Font.system(size: 11.0))
+        labelAfter.font(Font.system(size: 11.0))
       }
     }
   }
@@ -329,8 +369,8 @@ public func DismissButton(
       Text(t).frame(maxWidth: 200.0)
     }
   )
-  .keyboardShortcut(.escape, modifiers: .command)
-  .help("⌘ Esc")
+  .keyboardShortcut("w", modifiers: .command)
+  .help("⌘ W")
 }
 
 // TextWithLimit is like Text() but it supports a limit on the number of characters in the

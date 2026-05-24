@@ -1,10 +1,11 @@
 /// Copyright 2022 Google LLC
+/// Copyright 2024 North Pole Security, Inc.
 ///
 /// Licensed under the Apache License, Version 2.0 (the "License");
 /// you may not use this file except in compliance with the License.
 /// You may obtain a copy of the License at
 ///
-///     https://www.apache.org/licenses/LICENSE-2.0
+///     http://www.apache.org/licenses/LICENSE-2.0
 ///
 /// Unless required by applicable law or agreed to in writing, software
 /// distributed under the License is distributed on an "AS IS" BASIS,
@@ -19,7 +20,7 @@
 @interface SNTKVOManager ()
 @property KVOCallback callback;
 @property Class expectedType;
-@property NSString *keyPath;
+@property NSString* keyPath;
 @property id object;
 @end
 
@@ -31,7 +32,7 @@
                       callback:(KVOCallback)callback {
   self = [super self];
   if (self) {
-    NSString *selectorName = NSStringFromSelector(selector);
+    NSString* selectorName = NSStringFromSelector(selector);
     if (![object respondsToSelector:selector]) {
       LOGE(@"Attempt to add observer for an unknown selector (%@) for object (%@)", selectorName,
            [object class]);
@@ -55,10 +56,10 @@
   [self.object removeObserver:self forKeyPath:self.keyPath context:NULL];
 }
 
-- (void)observeValueForKeyPath:(NSString *)keyPath
+- (void)observeValueForKeyPath:(NSString*)keyPath
                       ofObject:(id)object
-                        change:(NSDictionary<NSString *, id> *)change
-                       context:(void *)context {
+                        change:(NSDictionary<NSString*, id>*)change
+                       context:(void*)context {
   id oldValue = [change[NSKeyValueChangeOldKey] isKindOfClass:self.expectedType]
                     ? change[NSKeyValueChangeOldKey]
                     : nil;
