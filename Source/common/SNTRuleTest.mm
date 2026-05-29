@@ -283,6 +283,58 @@
     XCTAssertNil(sut, @"Expected nil for invalid BundleID identifier %@", ident);
     XCTAssertNotNil(err);
   }
+
+  // ProcessName tests
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"ABCDEFGHIJ:TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+  }
+                                      error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqualObjects(sut.identifier, @"ABCDEFGHIJ:TeamViewer");
+  XCTAssertEqual(sut.type, SNTRuleTypeProcessName);
+  XCTAssertEqual(sut.state, SNTRuleStateBlock);
+
+  // ProcessName lowercase TeamID is normalised to uppercase, process name kept as-is.
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"abcdefghij:TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+  }
+                                      error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqualObjects(sut.identifier, @"ABCDEFGHIJ:TeamViewer");
+
+  // ProcessName with platform prefix is left lowercase.
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"platform:Safari",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+  }
+                                      error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqualObjects(sut.identifier, @"platform:Safari");
+
+  // Bare process name (no TeamID prefix) must be rejected — the process name
+  // alone is attacker-controlled (a binary can be renamed freely).
+  for (NSString* ident in @[
+         @"TeamViewer",      // no prefix
+         @":TeamViewer",     // missing team id
+         @"ABCDEFGHIJ:",     // missing process name
+         @"ABC:TeamViewer",  // bad team id length
+         @"",                // empty
+       ]) {
+    NSError* err;
+    sut = [[SNTRule alloc] initWithDictionary:@{
+      @"identifier" : ident,
+      @"policy" : @"BLOCKLIST",
+      @"rule_type" : @"PROCESS_NAME",
+    }
+                                        error:&err];
+    XCTAssertNil(sut, @"Expected nil for invalid ProcessName identifier %@", ident);
+    XCTAssertNotNil(err);
+  }
 }
 
 - (void)testInitWithDictionaryInvalid {

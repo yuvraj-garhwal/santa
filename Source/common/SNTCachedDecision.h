@@ -51,6 +51,9 @@
 /// CFBundleIdentifier read from the enclosing .app's Info.plist, if any.
 /// Used to construct the BundleID rule lookup key in CreateRuleIDs.
 @property NSString* bundleIdentifier;
+/// Basename of the executing binary (equivalently CFBundleExecutable for app
+/// bundles). Used to construct the ProcessName rule lookup key in CreateRuleIDs.
+@property NSString* processName;
 @property NSString* rawSigningID;
 @property NSString* cdhash;
 @property NSDictionary* entitlements;

@@ -63,6 +63,9 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
                                                               .bundleID = FormatBundleID(
                                                                   cd.bundleIdentifier, cd.teamID,
                                                                   cd.platformBinary),
+                                                              .processName = FormatProcessName(
+                                                                  cd.processName, cd.teamID,
+                                                                  cd.platformBinary),
                                                           }
                                          andSigningStatus:cd.signingStatus];
 
@@ -450,6 +453,9 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
           {{SNTRuleTypeBundleID, SNTRuleStateAllow}, SNTEventStateAllowBundleID},
           {{SNTRuleTypeBundleID, SNTRuleStateSilentBlock}, SNTEventStateBlockBundleID},
           {{SNTRuleTypeBundleID, SNTRuleStateBlock}, SNTEventStateBlockBundleID},
+          {{SNTRuleTypeProcessName, SNTRuleStateAllow}, SNTEventStateAllowProcessName},
+          {{SNTRuleTypeProcessName, SNTRuleStateSilentBlock}, SNTEventStateBlockProcessName},
+          {{SNTRuleTypeProcessName, SNTRuleStateBlock}, SNTEventStateBlockProcessName},
           // Seatbelt rules start out as a block of the rule's type. If the
           // ancestor/sandbox check succeeds in the execution controller, the
           // decision is flipped to the matching allow state via
@@ -461,6 +467,7 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
           {{SNTRuleTypeCertificate, SNTRuleStateSeatbelt}, SNTEventStateBlockCertificate},
           {{SNTRuleTypeTeamID, SNTRuleStateSeatbelt}, SNTEventStateBlockTeamID},
           {{SNTRuleTypeBundleID, SNTRuleStateSeatbelt}, SNTEventStateBlockBundleID},
+          {{SNTRuleTypeProcessName, SNTRuleStateSeatbelt}, SNTEventStateBlockProcessName},
       };
 
   auto iterator = decisions.find(std::pair<SNTRuleType, SNTRuleState>{type, state});
@@ -598,6 +605,11 @@ static void UpdateCachedDecisionSigningInfo(
   // memoizes the Info.plist parse, so this is cheap on repeat reads.
   if (!cd.bundleIdentifier.length) {
     cd.bundleIdentifier = fileInfo.bundleIdentifier;
+  }
+  // The process name (basename of the executing binary, equivalently
+  // CFBundleExecutable for app bundles) is needed for ProcessName rule lookup.
+  if (!cd.processName.length) {
+    cd.processName = fileInfo.path.lastPathComponent;
   }
 
   NSError* csInfoError;

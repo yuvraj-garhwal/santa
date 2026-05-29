@@ -82,6 +82,7 @@ REGISTER_COMMAND_NAME(@"rule")
           @"    --certificate: add or check a certificate sha256 rule instead of binary\n"
           @"    --cdhash: add or check a cdhash rule instead of binary\n"
           @"    --bundle-id: add or check a bundle ID rule instead of binary (see notes)\n"
+          @"    --process-name: add or check a process name rule instead of binary (see notes)\n"
           @"    --file-access: Check a path for associated File Access rules. Requires --path.\n"
 #ifdef DEBUG
           @"    --force: allow manual changes even when SyncBaseUrl is set\n"
@@ -108,6 +109,13 @@ REGISTER_COMMAND_NAME(@"rule")
           @"`platform:identifier`) composite format. The TeamID prefix is "
           @"mandatory: CFBundleIdentifier is attacker-controlled, so a rule "
           @"keyed on the bundle ID alone would be unsafe.\n"
+          @"\n"
+          @"    Process name rules use the same `TeamID:identifier` (or "
+          @"`platform:identifier`) composite format, where identifier is the "
+          @"process name (the basename of the executing binary). The TeamID "
+          @"prefix is mandatory: a process name is attacker-controlled (a binary "
+          @"can be renamed freely), so a rule keyed on the name alone would be "
+          @"unsafe.\n"
           @"\n"
           @"  Importing / Exporting Rules:\n"
           @"    If santa is not configured to use a sync server one can export\n"
@@ -192,6 +200,9 @@ REGISTER_COMMAND_NAME(@"rule")
     } else if ([arg caseInsensitiveCompare:@"--bundleid"] == NSOrderedSame ||
                [arg caseInsensitiveCompare:@"--bundle-id"] == NSOrderedSame) {
       type = SNTRuleTypeBundleID;
+    } else if ([arg caseInsensitiveCompare:@"--processname"] == NSOrderedSame ||
+               [arg caseInsensitiveCompare:@"--process-name"] == NSOrderedSame) {
+      type = SNTRuleTypeProcessName;
     } else if ([arg caseInsensitiveCompare:@"--file-access"] == NSOrderedSame) {
       faaLookup = YES;
     } else if ([arg caseInsensitiveCompare:@"--path"] == NSOrderedSame) {
@@ -387,6 +398,27 @@ REGISTER_COMMAND_NAME(@"rule")
                   @"Binary at path is unsigned or has no TeamID; --bundle-id rules require an "
                   @"authenticated signer"];
       }
+    } else if (type == SNTRuleTypeProcessName) {
+      // ProcessName rules require an authenticated TeamID prefix to be
+      // meaningful (the process name alone is attacker-controlled). When the
+      // user points us at a path we derive the prefix from the binary's code
+      // signature and the process name from the path's basename so they don't
+      // have to type it out.
+      NSString* processName = fi.path.lastPathComponent;
+      if (!processName.length) {
+        [self printErrorUsageAndExit:
+                  @"Provided path has no process name; --process-name rules require a binary"];
+      }
+      MOLCodesignChecker* cs = [fi codesignCheckerWithError:NULL];
+      if (cs.teamID.length) {
+        identifier = [NSString stringWithFormat:@"%@:%@", cs.teamID, processName];
+      } else if (cs.platformBinary) {
+        identifier = [NSString stringWithFormat:@"platform:%@", processName];
+      } else {
+        [self printErrorUsageAndExit:
+                  @"Binary at path is unsigned or has no TeamID; --process-name rules require an "
+                  @"authenticated signer"];
+      }
     }
 
     if (!comment) {
@@ -465,6 +497,7 @@ REGISTER_COMMAND_NAME(@"rule")
                                   case SNTRuleTypeSigningID: ruleType = @"Signing ID"; break;
                                   case SNTRuleTypeCDHash: ruleType = @"CDHash"; break;
                                   case SNTRuleTypeBundleID: ruleType = @"Bundle ID"; break;
+                                  case SNTRuleTypeProcessName: ruleType = @"Process name"; break;
                                   default: ruleType = @"(Unknown type)"; break;
                                 }
                                 if (newRule.state == SNTRuleStateRemove) {
@@ -489,6 +522,7 @@ REGISTER_COMMAND_NAME(@"rule")
       .certificateSHA256 = (rule.type == SNTRuleTypeCertificate) ? rule.identifier : nil,
       .teamID = (rule.type == SNTRuleTypeTeamID) ? rule.identifier : nil,
       .bundleID = (rule.type == SNTRuleTypeBundleID) ? rule.identifier : nil,
+      .processName = (rule.type == SNTRuleTypeProcessName) ? rule.identifier : nil,
   };
 
   [rop databaseRuleForIdentifiers:[[SNTRuleIdentifiers alloc] initWithRuleIdentifiers:identifiers]

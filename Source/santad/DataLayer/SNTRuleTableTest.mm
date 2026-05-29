@@ -130,6 +130,15 @@
   return r;
 }
 
+- (SNTRule*)_exampleProcessNameRule {
+  SNTRule* r = [[SNTRule alloc] init];
+  r.identifier = @"ABCDEFGHIJ:TeamViewer";
+  r.state = SNTRuleStateBlock;
+  r.type = SNTRuleTypeProcessName;
+  r.customMsg = @"A process name rule";
+  return r;
+}
+
 - (SNTFileAccessRule*)_exampleFileAccessAddRuleWithName:(NSString*)name {
   return [[SNTFileAccessRule alloc]
       initAddRuleWithName:name
@@ -631,6 +640,77 @@
                                   }];
   XCTAssertNotNil(r);
   XCTAssertEqual(r.type, SNTRuleTypeBinary);
+  XCTAssertEqual(r.state, SNTRuleStateAllow);
+}
+
+- (void)testFetchProcessNameRule {
+  [self.sut addExecutionRules:@[ [self _exampleBinaryRule], [self _exampleProcessNameRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  XCTAssertEqual([self.sut processNameRuleCount], 1);
+
+  SNTRule* r = [self.sut executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                                         .processName = @"ABCDEFGHIJ:TeamViewer",
+                                                     }];
+  XCTAssertNotNil(r);
+  XCTAssertEqualObjects(r.identifier, @"ABCDEFGHIJ:TeamViewer");
+  XCTAssertEqual(r.type, SNTRuleTypeProcessName);
+
+  // A process name rule for one team must NOT match the same process name
+  // shipped under a different team's signature.
+  r = [self.sut executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                                .processName = @"ZZZZZZZZZZ:TeamViewer",
+                                            }];
+  XCTAssertNil(r);
+
+  // Same TeamID, different process name must also miss.
+  r = [self.sut executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                                .processName = @"ABCDEFGHIJ:OtherApp",
+                                            }];
+  XCTAssertNil(r);
+}
+
+- (void)testProcessNameLowerPrecedenceThanBinary {
+  // A Binary ALLOW rule must override a ProcessName BLOCK rule when both match.
+  SNTRule* binAllow = [[SNTRule alloc] init];
+  binAllow.identifier = @"b7c1e3fd640c5f211c89b02c2c6122f78ce322aa5c56eb0bb54bc422a8f8b670";
+  binAllow.state = SNTRuleStateAllow;
+  binAllow.type = SNTRuleTypeBinary;
+
+  [self.sut addExecutionRules:@[ binAllow, [self _exampleProcessNameRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  SNTRule* r = [self.sut
+      executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                      .binarySHA256 = binAllow.identifier,
+                                      .processName = @"ABCDEFGHIJ:TeamViewer",
+                                  }];
+  XCTAssertNotNil(r);
+  XCTAssertEqual(r.type, SNTRuleTypeBinary);
+  XCTAssertEqual(r.state, SNTRuleStateAllow);
+}
+
+- (void)testProcessNameLowerPrecedenceThanBundleID {
+  // ProcessName is the weakest signal, so a BundleID rule must win when both
+  // a BundleID and a ProcessName rule match the same execution.
+  SNTRule* bundleAllow = [[SNTRule alloc] init];
+  bundleAllow.identifier = @"ABCDEFGHIJ:com.example.app";
+  bundleAllow.state = SNTRuleStateAllow;
+  bundleAllow.type = SNTRuleTypeBundleID;
+
+  [self.sut addExecutionRules:@[ bundleAllow, [self _exampleProcessNameRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  SNTRule* r = [self.sut
+      executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                      .bundleID = @"ABCDEFGHIJ:com.example.app",
+                                      .processName = @"ABCDEFGHIJ:TeamViewer",
+                                  }];
+  XCTAssertNotNil(r);
+  XCTAssertEqual(r.type, SNTRuleTypeBundleID);
   XCTAssertEqual(r.state, SNTRuleStateAllow);
 }
 

@@ -151,14 +151,20 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         break;
       }
 
-      case SNTRuleTypeBundleID: {
-        // BundleID rules are keyed on `<TEAMID>:<CFBundleIdentifier>` (or
-        // `platform:<CFBundleIdentifier>` for Apple platform binaries). Because
-        // CFBundleIdentifier alone is attacker-controlled (anyone can ship a
-        // bundle with a chosen identifier), we require pairing with an
-        // authenticated TeamID prefix at insert time.
-        NSArray* bidComponents = [identifier componentsSeparatedByString:@":"];
-        if (!bidComponents || bidComponents.count < 2) {
+      case SNTRuleTypeBundleID:
+      case SNTRuleTypeProcessName: {
+        // BundleID and ProcessName rules share an identical key format:
+        //   `<TEAMID>:<value>` (or `platform:<value>` for Apple platform
+        //   binaries), where <value> is the CFBundleIdentifier or the process
+        //   name respectively.
+        //
+        // Both the CFBundleIdentifier and the process name are attacker-
+        // controlled on their own (anyone can ship a bundle with a chosen
+        // identifier, or rename a binary), so we require pairing them with an
+        // authenticated TeamID prefix at insert time. The validation is
+        // value-agnostic, so the two rule types are handled together here.
+        NSArray* components = [identifier componentsSeparatedByString:@":"];
+        if (!components || components.count < 2) {
           [SNTError populateError:error
                          withCode:SNTErrorCodeRuleInvalidIdentifier
                            format:@"Rule received with invalid identifier for its type %@",
@@ -166,7 +172,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
           return nil;
         }
 
-        NSString* teamID = bidComponents[0];
+        NSString* teamID = components[0];
         BOOL isPlatform = [[teamID lowercaseString] isEqualToString:@"platform"];
         if (!isPlatform) {
           if (teamID.length != kExpectedTeamIDLength ||
@@ -179,10 +185,11 @@ static const NSUInteger kExpectedTeamIDLength = 10;
           }
         }
 
-        NSString* bundleID =
-            [[bidComponents subarrayWithRange:NSMakeRange(1, bidComponents.count - 1)]
-                componentsJoinedByString:@":"];
-        if (bundleID.length == 0) {
+        // The value may legally contain ":" (e.g. a bundle ID), so rejoin all
+        // components after the TeamID prefix.
+        NSString* value = [[components subarrayWithRange:NSMakeRange(1, components.count - 1)]
+            componentsJoinedByString:@":"];
+        if (value.length == 0) {
           [SNTError populateError:error
                          withCode:SNTErrorCodeRuleInvalidIdentifier
                            format:@"Rule received with invalid identifier for its type %@",
@@ -191,7 +198,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         }
 
         teamID = isPlatform ? [teamID lowercaseString] : [teamID uppercaseString];
-        identifier = [NSString stringWithFormat:@"%@:%@", teamID, bundleID];
+        identifier = [NSString stringWithFormat:@"%@:%@", teamID, value];
         break;
       }
 
@@ -292,6 +299,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     @(SNTRuleTypeCertificate) : kRuleTypeCertificate,
     @(SNTRuleTypeTeamID) : kRuleTypeTeamID,
     @(SNTRuleTypeBundleID) : kRuleTypeBundleID,
+    @(SNTRuleTypeProcessName) : kRuleTypeProcessName,
   };
 
   return [NSString stringWithFormat:@"(rule type: %@, identifier: %@)",
@@ -392,6 +400,8 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     type = SNTRuleTypeCDHash;
   } else if ([ruleTypeString isEqual:kRuleTypeBundleID]) {
     type = SNTRuleTypeBundleID;
+  } else if ([ruleTypeString isEqual:kRuleTypeProcessName]) {
+    type = SNTRuleTypeProcessName;
   } else {
     [SNTError populateError:error
                    withCode:SNTErrorCodeRuleInvalidRuleType
@@ -503,6 +513,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     case SNTRuleTypeSigningID: return kRuleTypeSigningID;
     case SNTRuleTypeCDHash: return kRuleTypeCDHash;
     case SNTRuleTypeBundleID: return kRuleTypeBundleID;
+    case SNTRuleTypeProcessName: return kRuleTypeProcessName;
     // This should never be hit. If we have rule types of Unknown then there's a
     // coding error somewhere.
     default: return @"Unknown";
@@ -587,6 +598,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     case SNTRuleTypeCertificate: [output appendString:@"Certificate"]; break;
     case SNTRuleTypeTeamID: [output appendString:@"TeamID"]; break;
     case SNTRuleTypeBundleID: [output appendString:@"BundleID"]; break;
+    case SNTRuleTypeProcessName: [output appendString:@"ProcessName"]; break;
     default:
       output = [NSMutableString stringWithFormat:@"Unexpected rule type: %ld", self.type];
       break;

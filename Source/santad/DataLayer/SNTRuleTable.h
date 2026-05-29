@@ -86,6 +86,11 @@
 - (int64_t)bundleIDRuleCount;
 
 ///
+/// @return Number of process name rules in the database
+///
+- (int64_t)processNameRuleCount;
+
+///
 ///  @return Rule for given identifiers.
 ///          Currently: binary, signingID, certificate or teamID (in that order).
 ///          The first matching rule found is returned.

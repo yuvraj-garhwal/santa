@@ -37,9 +37,22 @@ NSString* FormatSigningID(MOLCodesignChecker* csc) {
   return FormatSigningID(csc.signingID, csc.teamID, csc.platformBinary);
 }
 
-NSString* FormatBundleID(NSString* bundleID, NSString* teamID, BOOL isPlatformBinary) {
-  if (!bundleID.length) return nil;
-  if (isPlatformBinary) return [NSString stringWithFormat:@"platform:%@", bundleID];
+// Build a `<TeamID>:<value>` (or `platform:<value>`) composite rule key.
+// Returns nil when there is no value, or when the binary lacks both a TeamID
+// and the platform-binary marker — bare values are intentionally not looked up
+// because they are attacker-controlled. Shared by BundleID and ProcessName,
+// which use the same key format.
+static NSString* FormatCompositeRuleKey(NSString* value, NSString* teamID, BOOL isPlatformBinary) {
+  if (!value.length) return nil;
+  if (isPlatformBinary) return [NSString stringWithFormat:@"platform:%@", value];
   if (!teamID.length) return nil;
-  return [NSString stringWithFormat:@"%@:%@", teamID, bundleID];
+  return [NSString stringWithFormat:@"%@:%@", teamID, value];
+}
+
+NSString* FormatBundleID(NSString* bundleID, NSString* teamID, BOOL isPlatformBinary) {
+  return FormatCompositeRuleKey(bundleID, teamID, isPlatformBinary);
+}
+
+NSString* FormatProcessName(NSString* processName, NSString* teamID, BOOL isPlatformBinary) {
+  return FormatCompositeRuleKey(processName, teamID, isPlatformBinary);
 }

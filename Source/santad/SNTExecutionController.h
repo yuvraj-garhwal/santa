@@ -52,6 +52,8 @@ const static NSString* kAllowCELFallback = @"AllowCELFallback";
 const static NSString* kAllowPlatform = @"AllowPlatform";
 const static NSString* kBlockBundleID = @"BlockBundleID";
 const static NSString* kAllowBundleID = @"AllowBundleID";
+const static NSString* kBlockProcessName = @"BlockProcessName";
+const static NSString* kAllowProcessName = @"AllowProcessName";
 
 @class SNTCachedDecision;
 @class SNTEventTable;

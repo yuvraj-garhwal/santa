@@ -38,6 +38,11 @@ struct RuleIdentifiers {
   /// Apple platform binaries. nil when the executable is not part of a bundle
   /// or has no CFBundleIdentifier.
   NSString* bundleID;
+  /// "<TEAMID>:<process name>" or "platform:<process name>" for Apple platform
+  /// binaries, where the process name is the basename of the executing binary.
+  /// nil when the executable has no process name or lacks an authenticated
+  /// signer (TeamID / platform marker) to anchor the composite key.
+  NSString* processName;
 };
 
 @interface SNTRuleIdentifiers : NSObject <NSSecureCoding>
@@ -48,6 +53,7 @@ struct RuleIdentifiers {
 @property(readonly) NSString* certificateSHA256;
 @property(readonly) NSString* teamID;
 @property(readonly) NSString* bundleID;
+@property(readonly) NSString* processName;
 
 /// Raw CS_CDHASH_LEN (20) bytes decoded from the hex `cdhash`. Returns nil
 /// if `cdhash` is nil or not a well-formed 40-char hex string. Callers use

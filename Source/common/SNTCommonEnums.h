@@ -66,6 +66,18 @@ typedef NS_ENUM(NSInteger, SNTRuleType) {
   // "platform:<CFBundleIdentifier>" for Apple platform binaries). CFBundleIdentifier
   // alone is attacker-controlled, so a TeamID prefix is required at insert time.
   SNTRuleTypeBundleID = 5000,
+  // ProcessName rules are keyed on "<TEAMID>:<process name>" (or
+  // "platform:<process name>" for Apple platform binaries), where the process
+  // name is the basename of the executing binary (equivalently CFBundleExecutable
+  // for app bundles). The process name alone is attacker-controlled (a binary can
+  // be renamed freely), so an authenticated TeamID prefix is required at insert
+  // time, mirroring BundleID rules.
+  //
+  // NOTE: ProcessName rules currently support only exact matching, like every
+  // other rule type. DME-1308 will add Contains/Regex match types on top of this
+  // identifier; that work introduces a separate match-type dimension rather than
+  // changing this enum.
+  SNTRuleTypeProcessName = 6000,
 };
 
 typedef NS_ENUM(NSInteger, SNTRuleState) {
@@ -110,6 +122,7 @@ typedef NS_ENUM(uint64_t, SNTEventState) {
   SNTEventStateBlockCDHash = 1ULL << 23,
   SNTEventStateBlockCELFallback = 1ULL << 24,
   SNTEventStateBlockBundleID = 1ULL << 25,
+  SNTEventStateBlockProcessName = 1ULL << 26,
 
   // Bits 40-63 store allow decision types
   SNTEventStateAllowUnknown = 1ULL << 40,
@@ -129,6 +142,7 @@ typedef NS_ENUM(uint64_t, SNTEventState) {
   SNTEventStateAllowCELFallback = 1ULL << 54,
   SNTEventStateAllowPlatform = 1ULL << 55,
   SNTEventStateAllowBundleID = 1ULL << 56,
+  SNTEventStateAllowProcessName = 1ULL << 57,
 
   // Block and Allow masks
   SNTEventStateBlock = 0xFFFFFFULL << 16,

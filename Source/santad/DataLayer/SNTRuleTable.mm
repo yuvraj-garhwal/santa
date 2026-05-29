@@ -405,6 +405,10 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
   return [self ruleCountForRuleType:SNTRuleTypeBundleID];
 }
 
+- (int64_t)processNameRuleCount {
+  return [self ruleCountForRuleType:SNTRuleTypeProcessName];
+}
+
 - (int64_t)fileAccessRuleCountSerialized:(FMDatabase*)db {
   return [db longForQuery:@"SELECT COUNT(*) FROM file_access_rules"];
 }
@@ -490,12 +494,18 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     if (rule.type == SNTRuleTypeBundleID) {
       return rule;
     }
+
+    rule = staticRules[identifiers.processName];
+    if (rule.type == SNTRuleTypeProcessName) {
+      return rule;
+    }
   }
 
   // Now query the database.
   //
   // The intended order of precedence is
-  // CDHash > Binaries > Signing IDs > Certificates > Team IDs > Bundle IDs.
+  // CDHash > Binaries > Signing IDs > Certificates > Team IDs > Bundle IDs > Process Names.
+  // Process Name is the weakest signal (just the binary's basename), so it sits at the bottom.
   // The UNION ALL structure lets SQLite evaluate each sub-select independently (potentially
   // short-circuiting via LIMIT 1), while ORDER BY type ASC guarantees the highest-priority
   // rule is returned regardless of query planner behavior.
@@ -515,10 +525,13 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
                          @"  UNION ALL "
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=4000 "
                          @"  UNION ALL "
-                         @"  SELECT * FROM execution_rules WHERE identifier=? AND type=5000"
+                         @"  SELECT * FROM execution_rules WHERE identifier=? AND type=5000 "
+                         @"  UNION ALL "
+                         @"  SELECT * FROM execution_rules WHERE identifier=? AND type=6000"
                          @") ORDER BY type ASC LIMIT 1",
                          identifiers.cdhash, identifiers.binarySHA256, identifiers.signingID,
-                         identifiers.certificateSHA256, identifiers.teamID, identifiers.bundleID];
+                         identifiers.certificateSHA256, identifiers.teamID, identifiers.bundleID,
+                         identifiers.processName];
     if ([rs next]) {
       rule = [self executionRuleFromResultSet:rs];
     }
