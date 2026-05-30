@@ -794,6 +794,75 @@
                                          platformBinary:NO]);
 }
 
+- (void)testFuzzyStaticRulesTakePrecedenceOverDatabase {
+  // A DB rule and a static rule both match the same binary. Static must win,
+  // mirroring exact-rule precedence.
+  [self.sut addExecutionRules:@[ [self _exampleProcessNameContainsRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+  [self.sut updateStaticRules:@[ @{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"SILENT_BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  } ]];
+
+  SNTRule* r = [self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:nil
+                                         processName:@"TeamViewer_Host"
+                                      platformBinary:NO];
+  XCTAssertNotNil(r);
+  // The static rule is SILENT_BLOCKLIST; the DB rule is BLOCKLIST. Getting the
+  // silent state back proves the static rule was consulted first.
+  XCTAssertEqual(r.state, SNTRuleStateSilentBlock);
+}
+
+- (void)testFuzzyStaticCacheInvalidatedOnStaticRuleUpdate {
+  [self.sut updateStaticRules:@[ @{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  } ]];
+  XCTAssertNotNil([self.sut fuzzyExecutionRuleForTeamID:nil
+                                               bundleID:nil
+                                            processName:@"TeamViewer"
+                                         platformBinary:NO]);
+
+  // Replacing the static set must invalidate the cached static fuzzy rules.
+  [self.sut updateStaticRules:@[]];
+  XCTAssertNil([self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:nil
+                                         processName:@"TeamViewer"
+                                      platformBinary:NO]);
+}
+
+- (void)testFuzzyPlatformAnchoredRule {
+  SNTRule* anchored = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"platform:com.apple.Safari",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"BUNDLE_ID",
+    @"match_type" : @"CONTAINS",
+  }
+                                                    error:nil];
+  XCTAssertNotNil(anchored);
+  [self.sut addExecutionRules:@[ anchored ] ruleCleanup:SNTRuleCleanupNone errors:nil];
+
+  // Only a platform binary with the matching bundle id matches.
+  SNTRule* r = [self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:@"com.apple.Safari"
+                                         processName:nil
+                                      platformBinary:YES];
+  XCTAssertNotNil(r);
+
+  // Same bundle id from a non-platform (team-signed) binary does not match.
+  r = [self.sut fuzzyExecutionRuleForTeamID:@"ABCDEFGHIJ"
+                                   bundleID:@"com.apple.Safari"
+                                processName:nil
+                             platformBinary:NO];
+  XCTAssertNil(r);
+}
+
 - (void)testBadDatabase {
   NSString* dbPath = [NSTemporaryDirectory() stringByAppendingString:@"sntruletabletest_baddb.db"];
   [@"some text" writeToFile:dbPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];

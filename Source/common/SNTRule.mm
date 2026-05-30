@@ -26,6 +26,15 @@
 // https://developer.apple.com/help/account/manage-your-team/locate-your-team-id/
 static const NSUInteger kExpectedTeamIDLength = 10;
 
+// Upper bound on the length of a Contains/Regex match pattern and of the binary
+// identifier it is tested against. The legitimate inputs (TeamID, bundle id,
+// process name) are short — a few dozen bytes — so this cap is far above any
+// real value. Its purpose is defense-in-depth: it bounds the work an ICU regex
+// can do per exec decision, since matchesValue: runs synchronously inside the
+// Endpoint Security authorization callback where catastrophic backtracking on a
+// long input could stall process launches machine-wide.
+static const NSUInteger kMaxFuzzyMatchLength = 1024;
+
 @interface SNTRule ()
 @property(readwrite) NSUInteger timestamp;
 @property(readwrite) SNTRuleState state;
@@ -319,6 +328,15 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     [SNTError populateError:error
                    withCode:SNTErrorCodeRuleInvalidIdentifier
                      format:@"Rule received with empty match pattern %@",
+                            [self invalidIdentifier:identifier forType:type]];
+    return NO;
+  }
+
+  if (pattern.length > kMaxFuzzyMatchLength) {
+    [SNTError populateError:error
+                   withCode:SNTErrorCodeRuleInvalidIdentifier
+                     format:@"Rule received with match pattern exceeding %lu characters %@",
+                            (unsigned long)kMaxFuzzyMatchLength,
                             [self invalidIdentifier:identifier forType:type]];
     return NO;
   }
@@ -795,6 +813,12 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   // hashed equality lookup.
   if (self.matchType == SNTRuleMatchTypeExact) return NO;
   if (value.length == 0 || self.matchPattern.length == 0) return NO;
+
+  // Bound the input length before running a (potentially backtracking) regex on
+  // the synchronous exec-decision path. Legitimate identifiers are short; an
+  // over-long value is not a real bundle id / process name / team id, so it is
+  // safe to treat as a non-match rather than risk stalling the ES callback.
+  if (value.length > kMaxFuzzyMatchLength) return NO;
 
   // Anchored rules require the binary's signer to match exactly before the
   // pattern is even considered. This is what keeps an anchored fuzzy rule

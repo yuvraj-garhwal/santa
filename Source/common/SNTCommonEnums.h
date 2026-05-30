@@ -90,6 +90,18 @@ typedef NS_ENUM(NSInteger, SNTRuleType) {
 // Only TeamID, BundleID, and ProcessName rules support Contains/Regex. Hash and
 // signature based rule types (CDHash, Binary, SigningID, Certificate) are always
 // Exact — a substring/regex of a hash is meaningless.
+//
+// Design note (intentional divergence). The App Blocking TDD proposed handling
+// Contains/Regex purely server-side by expanding patterns against the software
+// catalog into concrete Exact rules, so the device would only ever see Exact
+// rules. We instead evaluate Contains/Regex on-device because catalog expansion
+// can only block apps that exist in the catalog; it cannot catch an unsigned or
+// renamed binary that isn't catalogued — precisely the case an admin most wants
+// to block. On-device matching closes that gap. The trade-off is a larger fork
+// patch and matching work on the exec path (bounded; see SNTRule.mm). NOTE: the
+// Santa sync wire schema does not yet carry match_type, so until the external
+// protos are extended these rules can only be delivered via StaticRules in the
+// configuration profile or local santactl, not via the sync server.
 typedef NS_ENUM(NSInteger, SNTRuleMatchType) {
   // Default. Existing rows in the database are read back as Exact.
   SNTRuleMatchTypeExact = 0,

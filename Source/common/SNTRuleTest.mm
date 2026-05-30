@@ -439,6 +439,38 @@
   XCTAssertFalse([exact matchesValue:@"TeamViewer" teamID:@"ABCDEFGHIJ" platformBinary:NO]);
 }
 
+- (void)testFuzzyMatchLengthBounds {
+  // A pattern longer than the bound is rejected at parse time.
+  NSString* longPattern = [@"" stringByPaddingToLength:2000 withString:@"a" startingAtIndex:0];
+  NSError* err;
+  SNTRule* sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : longPattern,
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  }
+                                               error:&err];
+  XCTAssertNil(sut);
+  XCTAssertNotNil(err);
+
+  // A within-bound pattern parses, but an over-bound value is treated as a
+  // non-match rather than running the matcher on an absurdly long input.
+  SNTRule* contains = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"evil",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  }
+                                                    error:nil];
+  XCTAssertNotNil(contains);
+  NSString* longValue =
+      [[@"" stringByPaddingToLength:2000 withString:@"x" startingAtIndex:0]
+          stringByAppendingString:@"evil"];
+  XCTAssertFalse([contains matchesValue:longValue teamID:nil platformBinary:NO]);
+  // The same pattern still matches a normal-length value.
+  XCTAssertTrue([contains matchesValue:@"evilapp" teamID:nil platformBinary:NO]);
+}
+
 - (void)testInitWithDictionaryInvalid {
   NSError* error;
   SNTRule* sut;

@@ -112,6 +112,13 @@
 ///  substrings is blocked. This is the "Contains" match type for file paths,
 ///  complementing the regex-based blockedPathRegex.
 ///
+///  Caveat: like blockedPathRegex, path-based blocking is weaker than rule-based
+///  blocking. Santa caches decisions by binary identity, so once a binary has
+///  executed from an allowed path the allow decision is cached and the binary
+///  can be moved/renamed and run again. Prefer resolving to a signing-id /
+///  bundle-id / TeamID rule; treat path matching as a last resort for genuinely
+///  unsigned binaries with no stable identifier.
+///
 @property(nullable, readonly, nonatomic) NSArray<NSString*>* blockedPathContains;
 
 ///

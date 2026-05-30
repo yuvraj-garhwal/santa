@@ -88,6 +88,12 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
 // "not yet loaded". The expected count is small (admin-authored blocklist), so
 // iterating them on an exact-match miss is cheap.
 @property(atomic) NSArray<SNTRule*>* cachedFuzzyRules;
+// In-memory cache of the static (config-profile) Contains/Regex rules, ordered
+// by lookup precedence. Built lazily and invalidated whenever the static rule
+// set is replaced. Cached (rather than re-derived per lookup) because the fuzzy
+// path is consulted on every exec that misses the exact lookup — which, for a
+// blocklist-only product in Monitor mode, is the common case, not a rare one.
+@property(atomic) NSArray<SNTRule*>* cachedStaticFuzzyRules;
 @property(atomic) NSString* executionRulesHash;
 @property(atomic) NSString* fileAccessRulesHash;
 @end
@@ -636,19 +642,27 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
   return nil;
 }
 
+// Lazily orders and caches the static (config-profile) fuzzy rules. Invalidated
+// in updateStaticRules: whenever the static set is replaced.
+- (NSArray<SNTRule*>*)staticFuzzyRules {
+  NSArray<SNTRule*>* cached = self.cachedStaticFuzzyRules;
+  if (cached) return cached;
+  cached = [self orderedFuzzyRulesFrom:self.cachedStaticRules.allValues];
+  self.cachedStaticFuzzyRules = cached;
+  return cached;
+}
+
 - (SNTRule*)fuzzyExecutionRuleForTeamID:(NSString*)teamID
                                bundleID:(NSString*)bundleID
                             processName:(NSString*)processName
                          platformBinary:(BOOL)platformBinary {
   // Static (config-profile) fuzzy rules take precedence over database rules,
-  // mirroring exact-rule behavior. They are typically few, so order them on
-  // demand rather than maintaining a second cache.
-  SNTRule* rule =
-      [self firstMatchingRuleIn:[self orderedFuzzyRulesFrom:self.cachedStaticRules.allValues]
-                         teamID:teamID
-                       bundleID:bundleID
-                    processName:processName
-                 platformBinary:platformBinary];
+  // mirroring exact-rule behavior.
+  SNTRule* rule = [self firstMatchingRuleIn:[self staticFuzzyRules]
+                                     teamID:teamID
+                                   bundleID:bundleID
+                                processName:processName
+                             platformBinary:platformBinary];
   if (rule) return rule;
 
   return [self firstMatchingRuleIn:[self fuzzyRules]
@@ -986,6 +1000,7 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
 - (void)updateStaticRules:(NSArray<NSDictionary*>*)staticRules {
   if (![staticRules isKindOfClass:[NSArray class]]) {
     self.cachedStaticRules = nil;
+    self.cachedStaticFuzzyRules = nil;
     return;
   }
 
@@ -1013,6 +1028,7 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     rules[r.identifier] = r;
   }
   self.cachedStaticRules = [rules copy];
+  self.cachedStaticFuzzyRules = nil;
 }
 
 - (NSString*)executionRulesHashSerialized:(FMDatabase*)db {
