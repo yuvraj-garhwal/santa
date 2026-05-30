@@ -108,6 +108,18 @@
 - (void)setSyncServerBlockedPathRegex:(nonnull NSRegularExpression*)re;
 
 ///
+///  A list of substrings; any executable whose path contains one of these
+///  substrings is blocked. This is the "Contains" match type for file paths,
+///  complementing the regex-based blockedPathRegex.
+///
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* blockedPathContains;
+
+///
+///  Set the list of blocked path substrings as received from a sync server.
+///
+- (void)setSyncServerBlockedPathContains:(nonnull NSArray<NSString*>*)substrings;
+
+///
 ///  The regex of paths to log file changes for. Regexes are specified in ICU format.
 ///
 ///  The regex flags IXSM can be used, though the s (dotalL) and m (multiline) flags are

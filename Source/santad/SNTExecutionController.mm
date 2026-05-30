@@ -643,6 +643,7 @@ static SNTEventState BlockToAllowDecision(SNTEventState blockDecision) {
   SNTRule* newRule = [[SNTRule alloc] initWithIdentifier:ruleIdentifier
                                                    state:newRuleState
                                                     type:ruleType
+                                               matchType:SNTRuleMatchTypeExact
                                                customMsg:nil
                                                customURL:nil
                                                timestamp:[[NSDate now] timeIntervalSince1970]

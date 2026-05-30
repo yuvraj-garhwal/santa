@@ -80,6 +80,27 @@ typedef NS_ENUM(NSInteger, SNTRuleType) {
   SNTRuleTypeProcessName = 6000,
 };
 
+// How a rule's identifier is compared against a binary's identifier.
+//
+// Exact is the historical (and default) behavior: the identifier must match
+// byte-for-byte, and the lookup is a hashed equality query. Contains and Regex
+// are "fuzzy" match types evaluated by iterating the (small) set of fuzzy rules
+// and testing each against the binary's identifier.
+//
+// Only TeamID, BundleID, and ProcessName rules support Contains/Regex. Hash and
+// signature based rule types (CDHash, Binary, SigningID, Certificate) are always
+// Exact — a substring/regex of a hash is meaningless.
+typedef NS_ENUM(NSInteger, SNTRuleMatchType) {
+  // Default. Existing rows in the database are read back as Exact.
+  SNTRuleMatchTypeExact = 0,
+  // The binary's identifier matches if it contains the rule's pattern as a
+  // substring (case-sensitive).
+  SNTRuleMatchTypeContains = 1,
+  // The binary's identifier matches if the rule's pattern (an ICU regular
+  // expression) matches anywhere within it.
+  SNTRuleMatchTypeRegex = 2,
+};
+
 typedef NS_ENUM(NSInteger, SNTRuleState) {
   SNTRuleStateUnknown,
 

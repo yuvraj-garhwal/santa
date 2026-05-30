@@ -256,6 +256,7 @@ static NSString* const kAllowedPathRegexKey = @"AllowedPathRegex";
 static NSString* const kAllowedPathRegexKeyDeprecated = @"WhitelistRegex";
 static NSString* const kBlockedPathRegexKey = @"BlockedPathRegex";
 static NSString* const kBlockedPathRegexKeyDeprecated = @"BlacklistRegex";
+static NSString* const kBlockedPathContainsKey = @"BlockedPathContains";
 static NSString* const kEnableAllEventUploadKey = @"EnableAllEventUpload";
 static NSString* const kOverrideFileAccessActionKey = @"OverrideFileAccessAction";
 static NSString* const kEnableBundlesKey = @"EnableBundles";
@@ -310,6 +311,7 @@ static NSString* const kPushTokenChainKey = @"PushTokenChain";
       kAllowedPathRegexKeyDeprecated : re,
       kBlockedPathRegexKey : re,
       kBlockedPathRegexKeyDeprecated : re,
+      kBlockedPathContainsKey : array,
       kBlockUSBMountKey : number,
       kRemountUSBModeKey : array,
       kRemovableMediaActionKey : string,
@@ -350,6 +352,7 @@ static NSString* const kPushTokenChainKey = @"PushTokenChain";
       kAllowedPathRegexKeyDeprecated : re,
       kBlockedPathRegexKey : re,
       kBlockedPathRegexKeyDeprecated : re,
+      kBlockedPathContainsKey : array,
       kBlockUSBMountKey : number,
       kRemountUSBModeKey : array,
       kRemovableMediaActionKey : string,
@@ -1093,6 +1096,16 @@ static SNTConfigurator* sharedConfigurator = nil;
 
 - (void)setSyncServerBlockedPathRegex:(NSRegularExpression*)re {
   [self updateSyncStateForKey:kBlockedPathRegexKey value:re];
+}
+
+- (NSArray<NSString*>*)blockedPathContains {
+  NSArray<NSString*>* a = self.syncState[kBlockedPathContainsKey];
+  if (a) return a;
+  return self.configState[kBlockedPathContainsKey];
+}
+
+- (void)setSyncServerBlockedPathContains:(NSArray<NSString*>*)substrings {
+  [self updateSyncStateForKey:kBlockedPathContainsKey value:substrings];
 }
 
 - (NSRegularExpression*)fileChangesRegex {
