@@ -318,6 +318,8 @@ message Execution {
     REASON_CDHASH = 12;
     REASON_CEL_FALLBACK = 13;
     REASON_PLATFORM = 14;
+    REASON_BUNDLE_ID = 15;
+    REASON_PROCESS_NAME = 16;
   }
   optional Reason reason = 10;
 

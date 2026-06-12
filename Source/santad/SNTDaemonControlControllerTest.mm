@@ -113,6 +113,7 @@ static NSString* const kBinarySHA256 =
   SNTRule* r = [[SNTRule alloc] initWithIdentifier:kBinarySHA256
                                              state:SNTRuleStateSeatbelt
                                               type:SNTRuleTypeBinary
+                                         matchType:SNTRuleMatchTypeExact
                                          customMsg:nil
                                          customURL:nil
                                          timestamp:0

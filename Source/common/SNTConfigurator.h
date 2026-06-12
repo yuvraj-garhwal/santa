@@ -108,6 +108,25 @@
 - (void)setSyncServerBlockedPathRegex:(nonnull NSRegularExpression*)re;
 
 ///
+///  A list of substrings; any executable whose path contains one of these
+///  substrings is blocked. This is the "Contains" match type for file paths,
+///  complementing the regex-based blockedPathRegex.
+///
+///  Caveat: like blockedPathRegex, path-based blocking is weaker than rule-based
+///  blocking. Santa caches decisions by binary identity, so once a binary has
+///  executed from an allowed path the allow decision is cached and the binary
+///  can be moved/renamed and run again. Prefer resolving to a signing-id /
+///  bundle-id / TeamID rule; treat path matching as a last resort for genuinely
+///  unsigned binaries with no stable identifier.
+///
+@property(nullable, readonly, nonatomic) NSArray<NSString*>* blockedPathContains;
+
+///
+///  Set the list of blocked path substrings as received from a sync server.
+///
+- (void)setSyncServerBlockedPathContains:(nonnull NSArray<NSString*>*)substrings;
+
+///
 ///  The regex of paths to log file changes for. Regexes are specified in ICU format.
 ///
 ///  The regex flags IXSM can be used, though the s (dotalL) and m (multiline) flags are

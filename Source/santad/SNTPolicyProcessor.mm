@@ -640,6 +640,21 @@ static void UpdateCachedDecisionSigningInfo(
             andCELActivationCallback:activationCallback]) {
       return cd;
     }
+  } else {
+    // No exact rule matched. Consult Contains/Regex (fuzzy) rules, which match
+    // against the binary's raw identifiers (process name, bundle id, team id)
+    // rather than the hashed composite keys. Exact rules always take precedence,
+    // so this is only reached on an exact-match miss.
+    SNTRule* fuzzyRule = [self.ruleTable fuzzyExecutionRuleForTeamID:cd.teamID
+                                                           bundleID:cd.bundleIdentifier
+                                                        processName:cd.processName
+                                                     platformBinary:cd.platformBinary];
+    if (fuzzyRule && [self decision:cd
+                                          forRule:fuzzyRule
+                              withTransitiveRules:self.configurator.enableTransitiveRules
+                         andCELActivationCallback:activationCallback]) {
+      return cd;
+    }
   }
 
   if ([[SNTConfigurator configurator] enableBadSignatureProtection] && csInfoError &&
@@ -796,6 +811,14 @@ static void UpdateCachedDecisionSigningInfo(
   NSRegularExpression* re = [[SNTConfigurator configurator] blockedPathRegex];
   if ([re numberOfMatchesInString:fi.path options:0 range:NSMakeRange(0, fi.path.length)]) {
     return @"Blocked Path Regex";
+  }
+
+  // "Contains" match type for file paths: block if the path contains any of the
+  // configured substrings.
+  for (NSString* substring in [[SNTConfigurator configurator] blockedPathContains]) {
+    if (substring.length && [fi.path rangeOfString:substring].location != NSNotFound) {
+      return @"Blocked Path Contains";
+    }
   }
 
   if ([[SNTConfigurator configurator] enablePageZeroProtection] && fi.isMissingPageZero) {

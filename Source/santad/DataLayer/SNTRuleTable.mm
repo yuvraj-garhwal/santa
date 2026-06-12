@@ -34,7 +34,7 @@
 #include "Source/common/String.h"
 #include "Source/common/cel/Evaluator.h"
 
-static const uint32_t kRuleTableCurrentVersion = 12;
+static const uint32_t kRuleTableCurrentVersion = 13;
 
 // How many rules must be in database before we start trying to remove transitive rules.
 static const int64_t kTransitiveRuleCullingThreshold = 500000;
@@ -82,6 +82,18 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
 @property NSDictionary* criticalSystemBinaries;
 @property(readonly) NSArray* criticalSystemBinaryPaths;
 @property(readwrite) NSDictionary<NSString*, SNTRule*>* cachedStaticRules;
+// In-memory cache of all Contains/Regex execution rules, ordered by lookup
+// precedence (type ascending, then match type). Built lazily on first fuzzy
+// lookup and invalidated whenever the rules database is written. nil means
+// "not yet loaded". The expected count is small (admin-authored blocklist), so
+// iterating them on an exact-match miss is cheap.
+@property(atomic) NSArray<SNTRule*>* cachedFuzzyRules;
+// In-memory cache of the static (config-profile) Contains/Regex rules, ordered
+// by lookup precedence. Built lazily and invalidated whenever the static rule
+// set is replaced. Cached (rather than re-derived per lookup) because the fuzzy
+// path is consulted on every exec that misses the exact lookup — which, for a
+// blocklist-only product in Monitor mode, is the common case, not a rare one.
+@property(atomic) NSArray<SNTRule*>* cachedStaticFuzzyRules;
 @property(atomic) NSString* executionRulesHash;
 @property(atomic) NSString* fileAccessRulesHash;
 @end
@@ -318,6 +330,18 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     newVersion = 12;
   }
 
+  if (version < 13) {
+    // Add the match type column (Exact/Contains/Regex). Existing rows default to
+    // 0 (SNTRuleMatchTypeExact), preserving their behavior. The unique index is
+    // extended to include matchtype so an Exact and a Contains/Regex rule can
+    // coexist for the same identifier+type.
+    [db executeUpdate:@"ALTER TABLE 'execution_rules' ADD 'matchtype' INTEGER DEFAULT 0"];
+    [db executeUpdate:@"DROP INDEX IF EXISTS execution_rules_unique"];
+    [db executeUpdate:@"CREATE UNIQUE INDEX execution_rules_unique ON execution_rules "
+                      @"('identifier', type, matchtype)"];
+    newVersion = 13;
+  }
+
   // Save signing info for launchd and santad. Used to ensure they are always allowed.
   self.santadCSInfo = [[MOLCodesignChecker alloc] initWithSelf];
   self.launchdCSInfo = [[MOLCodesignChecker alloc] initWithPID:1];
@@ -444,17 +468,19 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
 }
 
 - (SNTRule*)executionRuleFromResultSet:(FMResultSet*)rs {
-  return [[SNTRule alloc] initWithIdentifier:[rs stringForColumn:@"identifier"]
-                                       state:static_cast<SNTRuleState>([rs intForColumn:@"state"])
-                                        type:static_cast<SNTRuleType>([rs intForColumn:@"type"])
-                                   customMsg:[rs stringForColumn:@"custommsg"]
-                                   customURL:[rs stringForColumn:@"customurl"]
-                                   timestamp:[rs intForColumn:@"timestamp"]
-                                     comment:[rs stringForColumn:@"comment"]
-                                     celExpr:[rs stringForColumn:@"cel_expr"]
-                              seatbeltPolicy:[rs stringForColumn:@"seatbelt_policy"]
-                                      ruleId:[rs longLongIntForColumn:@"rule_id"]
-                                       error:nil];
+  return [[SNTRule alloc]
+      initWithIdentifier:[rs stringForColumn:@"identifier"]
+                   state:static_cast<SNTRuleState>([rs intForColumn:@"state"])
+                    type:static_cast<SNTRuleType>([rs intForColumn:@"type"])
+               matchType:static_cast<SNTRuleMatchType>([rs intForColumn:@"matchtype"])
+               customMsg:[rs stringForColumn:@"custommsg"]
+               customURL:[rs stringForColumn:@"customurl"]
+               timestamp:[rs intForColumn:@"timestamp"]
+                 comment:[rs stringForColumn:@"comment"]
+                 celExpr:[rs stringForColumn:@"cel_expr"]
+          seatbeltPolicy:[rs stringForColumn:@"seatbelt_policy"]
+                  ruleId:[rs longLongIntForColumn:@"rule_id"]
+                   error:nil];
 }
 
 - (SNTRule*)executionRuleForIdentifiers:(struct RuleIdentifiers)identifiers {
@@ -512,22 +538,32 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
   //
   // There is a test for this in SNTRuleTableTests in case SQLite behavior changes in the future.
   //
+  // Every sub-select is constrained to matchtype=0 (Exact). Contains/Regex rows
+  // live in the same table but are evaluated separately via the fuzzy path, so
+  // they must never satisfy this hashed equality lookup.
   [self inDatabase:^(FMDatabase* db) {
     FMResultSet* rs =
         [db executeQuery:@"SELECT * FROM ("
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=500 "
+                         @"    AND matchtype=0 "
                          @"  UNION ALL "
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=1000 "
+                         @"    AND matchtype=0 "
                          @"  UNION ALL "
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=2000 "
+                         @"    AND matchtype=0 "
                          @"  UNION ALL "
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=3000 "
+                         @"    AND matchtype=0 "
                          @"  UNION ALL "
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=4000 "
+                         @"    AND matchtype=0 "
                          @"  UNION ALL "
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=5000 "
+                         @"    AND matchtype=0 "
                          @"  UNION ALL "
                          @"  SELECT * FROM execution_rules WHERE identifier=? AND type=6000"
+                         @"    AND matchtype=0"
                          @") ORDER BY type ASC LIMIT 1",
                          identifiers.cdhash, identifiers.binarySHA256, identifiers.signingID,
                          identifiers.certificateSHA256, identifiers.teamID, identifiers.bundleID,
@@ -539,6 +575,101 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
   }];
 
   return rule;
+}
+
+#pragma mark Fuzzy (Contains/Regex) Matching
+
+// Orders fuzzy rules by lookup precedence: type ascending (TeamID < BundleID <
+// ProcessName), then match type ascending (Contains < Regex). Non-fuzzy rules
+// are filtered out.
+- (NSArray<SNTRule*>*)orderedFuzzyRulesFrom:(NSArray<SNTRule*>*)rules {
+  NSMutableArray<SNTRule*>* fuzzy = [NSMutableArray array];
+  for (SNTRule* rule in rules) {
+    if (rule.matchType != SNTRuleMatchTypeExact) [fuzzy addObject:rule];
+  }
+  [fuzzy sortUsingComparator:^NSComparisonResult(SNTRule* a, SNTRule* b) {
+    if (a.type != b.type) return a.type < b.type ? NSOrderedAscending : NSOrderedDescending;
+    if (a.matchType != b.matchType) {
+      return a.matchType < b.matchType ? NSOrderedAscending : NSOrderedDescending;
+    }
+    return NSOrderedSame;
+  }];
+  return fuzzy;
+}
+
+// Lazily loads and caches all Contains/Regex execution rules from the database,
+// ordered by lookup precedence. The cache is invalidated on any rules write.
+- (NSArray<SNTRule*>*)fuzzyRules {
+  NSArray<SNTRule*>* cached = self.cachedFuzzyRules;
+  if (cached) return cached;
+
+  NSMutableArray<SNTRule*>* rules = [NSMutableArray array];
+  [self inDatabase:^(FMDatabase* db) {
+    FMResultSet* rs = [db executeQuery:@"SELECT * FROM execution_rules WHERE matchtype != 0 "
+                                       @"ORDER BY type ASC, matchtype ASC"];
+    while ([rs next]) {
+      SNTRule* rule = [self executionRuleFromResultSet:rs];
+      if (rule) [rules addObject:rule];
+    }
+    [rs close];
+  }];
+
+  cached = [rules copy];
+  self.cachedFuzzyRules = cached;
+  return cached;
+}
+
+// Returns the first rule in `rules` that matches the given raw identifiers, or
+// nil. The value compared is selected by each rule's type and is the unanchored
+// value, not the composite key used for exact lookups.
+- (SNTRule*)firstMatchingRuleIn:(NSArray<SNTRule*>*)rules
+                         teamID:(NSString*)teamID
+                       bundleID:(NSString*)bundleID
+                    processName:(NSString*)processName
+                 platformBinary:(BOOL)platformBinary {
+  for (SNTRule* rule in rules) {
+    NSString* value;
+    switch (rule.type) {
+      case SNTRuleTypeTeamID: value = teamID; break;
+      case SNTRuleTypeBundleID: value = bundleID; break;
+      case SNTRuleTypeProcessName: value = processName; break;
+      default: continue;  // Other types never carry a fuzzy match type.
+    }
+    if ([rule matchesValue:value teamID:teamID platformBinary:platformBinary]) {
+      return rule;
+    }
+  }
+  return nil;
+}
+
+// Lazily orders and caches the static (config-profile) fuzzy rules. Invalidated
+// in updateStaticRules: whenever the static set is replaced.
+- (NSArray<SNTRule*>*)staticFuzzyRules {
+  NSArray<SNTRule*>* cached = self.cachedStaticFuzzyRules;
+  if (cached) return cached;
+  cached = [self orderedFuzzyRulesFrom:self.cachedStaticRules.allValues];
+  self.cachedStaticFuzzyRules = cached;
+  return cached;
+}
+
+- (SNTRule*)fuzzyExecutionRuleForTeamID:(NSString*)teamID
+                               bundleID:(NSString*)bundleID
+                            processName:(NSString*)processName
+                         platformBinary:(BOOL)platformBinary {
+  // Static (config-profile) fuzzy rules take precedence over database rules,
+  // mirroring exact-rule behavior.
+  SNTRule* rule = [self firstMatchingRuleIn:[self staticFuzzyRules]
+                                     teamID:teamID
+                                   bundleID:bundleID
+                                processName:processName
+                             platformBinary:platformBinary];
+  if (rule) return rule;
+
+  return [self firstMatchingRuleIn:[self fuzzyRules]
+                            teamID:teamID
+                          bundleID:bundleID
+                       processName:processName
+                    platformBinary:platformBinary];
 }
 
 #pragma mark Adding
@@ -618,8 +749,9 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     }
 
     if (rule.state == SNTRuleStateRemove) {
-      if (![db executeUpdate:@"DELETE FROM execution_rules WHERE identifier=? AND type=?",
-                             rule.identifier, @(rule.type)]) {
+      if (![db executeUpdate:@"DELETE FROM execution_rules WHERE identifier=? AND type=? AND "
+                             @"matchtype=?",
+                             rule.identifier, @(rule.type), @(rule.matchType)]) {
         [errors addObject:[SNTError
                               createErrorWithCode:SNTErrorCodeRemoveRuleFailed
                                           message:@"A database error occurred while deleting a rule"
@@ -628,12 +760,12 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
       }
     } else {
       if (![db executeUpdate:@"INSERT OR REPLACE INTO execution_rules "
-                             @"(identifier, state, type, custommsg, customurl, timestamp, "
-                             @"comment, cel_expr, seatbelt_policy, rule_id) "
-                             @"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-                             rule.identifier, @(rule.state), @(rule.type), rule.customMsg,
-                             rule.customURL, @(rule.timestamp), rule.comment, rule.celExpr,
-                             rule.seatbeltPolicy, @(rule.ruleId)]) {
+                             @"(identifier, state, type, matchtype, custommsg, customurl, "
+                             @"timestamp, comment, cel_expr, seatbelt_policy, rule_id) "
+                             @"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                             rule.identifier, @(rule.state), @(rule.type), @(rule.matchType),
+                             rule.customMsg, rule.customURL, @(rule.timestamp), rule.comment,
+                             rule.celExpr, rule.seatbeltPolicy, @(rule.ruleId)]) {
         [errors addObject:[SNTError createErrorWithCode:SNTErrorCodeInsertOrReplaceRuleFailed
                                                 message:@"A database error occurred while "
                                                         @"inserting/replacing a rule"
@@ -713,6 +845,10 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     // Clear the rules hash
     self.executionRulesHash = nil;
     self.fileAccessRulesHash = nil;
+    // Invalidate the fuzzy-rule cache; it will be rebuilt from the DB on the
+    // next fuzzy lookup. Safe regardless of commit/rollback — a nil cache just
+    // forces a re-read of whatever the DB ultimately contains.
+    self.cachedFuzzyRules = nil;
 
     faaRulesHashAfter = [self fileAccessRulesHashSerialized:db];
     faaRuleCount = [self fileAccessRuleCountSerialized:db];
@@ -864,6 +1000,7 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
 - (void)updateStaticRules:(NSArray<NSDictionary*>*)staticRules {
   if (![staticRules isKindOfClass:[NSArray class]]) {
     self.cachedStaticRules = nil;
+    self.cachedStaticFuzzyRules = nil;
     return;
   }
 
@@ -891,6 +1028,7 @@ static void addPathsFromDefaultMuteSet(NSMutableSet* criticalPaths) {
     rules[r.identifier] = r;
   }
   self.cachedStaticRules = [rules copy];
+  self.cachedStaticFuzzyRules = nil;
 }
 
 - (NSString*)executionRulesHashSerialized:(FMDatabase*)db {

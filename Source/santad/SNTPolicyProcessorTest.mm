@@ -726,6 +726,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
         initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
                      state:v2 ? SNTRuleStateCELv2 : SNTRuleStateCEL
                       type:SNTRuleTypeBinary
+                 matchType:SNTRuleMatchTypeExact
                  customMsg:nil
                  customURL:nil
                  timestamp:0
@@ -855,6 +856,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
         initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
                      state:SNTRuleStateSeatbelt
                       type:SNTRuleTypeBinary
+                 matchType:SNTRuleMatchTypeExact
                  customMsg:nil
                  customURL:nil
                  timestamp:0
@@ -954,6 +956,7 @@ BOOL RuleIdentifiersAreEqual(struct RuleIdentifiers r1, struct RuleIdentifiers r
         initWithIdentifier:@"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
                      state:v2 ? SNTRuleStateCELv2 : SNTRuleStateCEL
                       type:SNTRuleTypeBinary
+                 matchType:SNTRuleMatchTypeExact
                  customMsg:nil
                  customURL:nil
                  timestamp:0

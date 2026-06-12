@@ -98,6 +98,21 @@
 - (SNTRule*)executionRuleForIdentifiers:(struct RuleIdentifiers)identifiers;
 
 ///
+///  @return The highest-precedence Contains/Regex rule matching a binary with the
+///          given raw (unanchored) identifiers, or nil. Should be consulted only
+///          after executionRuleForIdentifiers: misses, since exact rules win.
+///
+///  @param teamID The binary's authenticated TeamID (may be nil).
+///  @param bundleID The binary's bare CFBundleIdentifier (may be nil).
+///  @param processName The binary's process name / executable basename (may be nil).
+///  @param platformBinary Whether the binary is an Apple platform binary.
+///
+- (SNTRule*)fuzzyExecutionRuleForTeamID:(NSString*)teamID
+                               bundleID:(NSString*)bundleID
+                            processName:(NSString*)processName
+                         platformBinary:(BOOL)platformBinary;
+
+///
 ///  Add an array of execution rules and file access rules to the database. The rules will be added
 ///  within a transaction and the transaction will abort if any rule fails to add.
 ///
