@@ -86,11 +86,31 @@
 - (int64_t)bundleIDRuleCount;
 
 ///
+/// @return Number of process name rules in the database
+///
+- (int64_t)processNameRuleCount;
+
+///
 ///  @return Rule for given identifiers.
 ///          Currently: binary, signingID, certificate or teamID (in that order).
 ///          The first matching rule found is returned.
 ///
 - (SNTRule*)executionRuleForIdentifiers:(struct RuleIdentifiers)identifiers;
+
+///
+///  @return The highest-precedence Contains/Regex rule matching a binary with the
+///          given raw (unanchored) identifiers, or nil. Should be consulted only
+///          after executionRuleForIdentifiers: misses, since exact rules win.
+///
+///  @param teamID The binary's authenticated TeamID (may be nil).
+///  @param bundleID The binary's bare CFBundleIdentifier (may be nil).
+///  @param processName The binary's process name / executable basename (may be nil).
+///  @param platformBinary Whether the binary is an Apple platform binary.
+///
+- (SNTRule*)fuzzyExecutionRuleForTeamID:(NSString*)teamID
+                               bundleID:(NSString*)bundleID
+                            processName:(NSString*)processName
+                         platformBinary:(BOOL)platformBinary;
 
 ///
 ///  Add an array of execution rules and file access rules to the database. The rules will be added

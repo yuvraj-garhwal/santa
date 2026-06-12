@@ -271,6 +271,17 @@ double watchdogRAMPeak = 0;
   reply([[SNTDatabaseController ruleTable] executionRuleForIdentifiers:[identifiers toStruct]]);
 }
 
+- (void)databaseFuzzyRuleForTeamID:(NSString*)teamID
+                          bundleID:(NSString*)bundleID
+                       processName:(NSString*)processName
+                    platformBinary:(BOOL)platformBinary
+                             reply:(void (^)(SNTRule*))reply {
+  reply([[SNTDatabaseController ruleTable] fuzzyExecutionRuleForTeamID:teamID
+                                                             bundleID:bundleID
+                                                          processName:processName
+                                                       platformBinary:platformBinary]);
+}
+
 - (void)staticDecisionForFilePath:(NSString*)filePath
                       identifiers:(SNTRuleIdentifiers*)identifiers
                             reply:(void (^)(SNTRule* rule, NSString* decision))reply {

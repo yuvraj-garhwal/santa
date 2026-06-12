@@ -38,6 +38,28 @@
 @property(readonly) SNTRuleType type;
 
 ///
+///  How this rule's identifier is matched against a binary's identifier.
+///  Defaults to SNTRuleMatchTypeExact. Only TeamID, BundleID, and ProcessName
+///  rules may use Contains/Regex.
+///
+@property(readonly) SNTRuleMatchType matchType;
+
+///
+///  For Contains/Regex rules on BundleID/ProcessName: the optional exact TeamID
+///  (or the literal "platform") this rule is anchored to. When non-nil, a binary
+///  only matches if its signer matches this anchor. nil for un-anchored fuzzy
+///  rules (which match any binary) and for all Exact rules.
+///
+@property(readonly) NSString* anchorTeamID;
+
+///
+///  For Contains/Regex rules: the pattern compared against the binary's
+///  identifier (a substring for Contains, an ICU regular expression for Regex).
+///  nil for Exact rules.
+///
+@property(readonly) NSString* matchPattern;
+
+///
 ///  A custom message that will be displayed if this rule blocks a binary from executing
 ///
 @property(readonly, copy) NSString* customMsg;
@@ -84,6 +106,7 @@
 - (instancetype)initWithIdentifier:(NSString*)identifier
                              state:(SNTRuleState)state
                               type:(SNTRuleType)type
+                         matchType:(SNTRuleMatchType)matchType
                          customMsg:(NSString*)customMsg
                          customURL:(NSString*)customURL
                          timestamp:(NSUInteger)timestamp
@@ -139,5 +162,21 @@
 ///  Returns a dictionary representation of the rule.
 ///
 - (NSDictionary*)dictionaryRepresentation;
+
+///
+///  Evaluates a Contains/Regex rule against a binary's identifier.
+///
+///  @param value The binary's bare identifier of this rule's type — the
+///      CFBundleIdentifier, process name, or TeamID.
+///  @param teamID The binary's authenticated TeamID (may be nil), used only when
+///      this rule has an anchorTeamID.
+///  @param platformBinary Whether the binary is an Apple platform binary, used to
+///      match a "platform" anchor.
+///  @return YES if the rule matches. Always NO for Exact rules, which are matched
+///      via the rule table's hashed lookup rather than this path.
+///
+- (BOOL)matchesValue:(NSString*)value
+              teamID:(NSString*)teamID
+      platformBinary:(BOOL)platformBinary;
 
 @end

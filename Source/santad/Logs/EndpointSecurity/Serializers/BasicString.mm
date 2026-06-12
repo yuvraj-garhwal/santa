@@ -105,6 +105,8 @@ std::string GetReasonString(SNTEventState event_state) {
     case SNTEventStateBlockCDHash: return "CDHASH";
     case SNTEventStateAllowBundleID: return "BUNDLE_ID";
     case SNTEventStateBlockBundleID: return "BUNDLE_ID";
+    case SNTEventStateAllowProcessName: return "PROCESS_NAME";
+    case SNTEventStateBlockProcessName: return "PROCESS_NAME";
     case SNTEventStateBlockCELFallback: return "CEL_FALLBACK";
     case SNTEventStateBlockLongPath: return "LONG_PATH";
     case SNTEventStateBlockUnknown: return "UNKNOWN";

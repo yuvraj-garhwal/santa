@@ -283,6 +283,192 @@
     XCTAssertNil(sut, @"Expected nil for invalid BundleID identifier %@", ident);
     XCTAssertNotNil(err);
   }
+
+  // ProcessName tests
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"ABCDEFGHIJ:TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+  }
+                                      error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqualObjects(sut.identifier, @"ABCDEFGHIJ:TeamViewer");
+  XCTAssertEqual(sut.type, SNTRuleTypeProcessName);
+  XCTAssertEqual(sut.state, SNTRuleStateBlock);
+
+  // ProcessName lowercase TeamID is normalised to uppercase, process name kept as-is.
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"abcdefghij:TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+  }
+                                      error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqualObjects(sut.identifier, @"ABCDEFGHIJ:TeamViewer");
+
+  // ProcessName with platform prefix is left lowercase.
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"platform:Safari",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+  }
+                                      error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqualObjects(sut.identifier, @"platform:Safari");
+
+  // Bare process name (no TeamID prefix) must be rejected — the process name
+  // alone is attacker-controlled (a binary can be renamed freely).
+  for (NSString* ident in @[
+         @"TeamViewer",      // no prefix
+         @":TeamViewer",     // missing team id
+         @"ABCDEFGHIJ:",     // missing process name
+         @"ABC:TeamViewer",  // bad team id length
+         @"",                // empty
+       ]) {
+    NSError* err;
+    sut = [[SNTRule alloc] initWithDictionary:@{
+      @"identifier" : ident,
+      @"policy" : @"BLOCKLIST",
+      @"rule_type" : @"PROCESS_NAME",
+    }
+                                        error:&err];
+    XCTAssertNil(sut, @"Expected nil for invalid ProcessName identifier %@", ident);
+    XCTAssertNotNil(err);
+  }
+}
+
+- (void)testFuzzyMatchTypeParsing {
+  // Contains rule on a process name (bare pattern, no anchor).
+  SNTRule* sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  }
+                                               error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqual(sut.matchType, SNTRuleMatchTypeContains);
+  XCTAssertNil(sut.anchorTeamID);
+  XCTAssertEqualObjects(sut.matchPattern, @"TeamViewer");
+
+  // Regex rule on a bundle id, anchored to a TeamID. The anchor is uppercased
+  // and re-attached to the canonical identifier.
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"abcdefghij:com\\.evil\\..*",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"BUNDLE_ID",
+    @"match_type" : @"REGEX",
+  }
+                                      error:nil];
+  XCTAssertNotNil(sut);
+  XCTAssertEqual(sut.matchType, SNTRuleMatchTypeRegex);
+  XCTAssertEqualObjects(sut.anchorTeamID, @"ABCDEFGHIJ");
+  XCTAssertEqualObjects(sut.matchPattern, @"com\\.evil\\..*");
+  XCTAssertEqualObjects(sut.identifier, @"ABCDEFGHIJ:com\\.evil\\..*");
+
+  // Fuzzy match types are rejected for hash/signature rule types.
+  for (NSString* ruleType in @[ @"BINARY", @"CERTIFICATE", @"CDHASH", @"SIGNINGID" ]) {
+    NSError* err;
+    sut = [[SNTRule alloc] initWithDictionary:@{
+      @"identifier" : @"anything",
+      @"policy" : @"BLOCKLIST",
+      @"rule_type" : ruleType,
+      @"match_type" : @"CONTAINS",
+    }
+                                        error:&err];
+    XCTAssertNil(sut, @"Expected nil for fuzzy %@ rule", ruleType);
+    XCTAssertNotNil(err);
+  }
+
+  // An invalid regular expression is rejected at parse time.
+  NSError* err;
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"(unterminated",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"REGEX",
+  }
+                                      error:&err];
+  XCTAssertNil(sut);
+  XCTAssertNotNil(err);
+
+  // An unknown match type is rejected.
+  sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"PREFIX",
+  }
+                                      error:nil];
+  XCTAssertNil(sut);
+}
+
+- (void)testFuzzyMatchesValue {
+  // Bare Contains rule matches any binary whose process name contains the
+  // pattern, regardless of signer.
+  SNTRule* contains = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  }
+                                                    error:nil];
+  XCTAssertTrue([contains matchesValue:@"TeamViewer_Host" teamID:nil platformBinary:NO]);
+  XCTAssertTrue([contains matchesValue:@"TeamViewer" teamID:@"ABCDEFGHIJ" platformBinary:NO]);
+  XCTAssertFalse([contains matchesValue:@"Firefox" teamID:@"ABCDEFGHIJ" platformBinary:NO]);
+  XCTAssertFalse([contains matchesValue:nil teamID:nil platformBinary:NO]);
+
+  // Anchored Regex rule only matches binaries signed by the anchor TeamID.
+  SNTRule* anchored = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"ABCDEFGHIJ:com\\.evil\\..*",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"BUNDLE_ID",
+    @"match_type" : @"REGEX",
+  }
+                                                    error:nil];
+  XCTAssertTrue([anchored matchesValue:@"com.evil.app" teamID:@"ABCDEFGHIJ" platformBinary:NO]);
+  // Right pattern, wrong team → no match (this is the anchor's whole point).
+  XCTAssertFalse([anchored matchesValue:@"com.evil.app" teamID:@"ZZZZZZZZZZ" platformBinary:NO]);
+  // Right team, non-matching value → no match.
+  XCTAssertFalse([anchored matchesValue:@"com.good.app" teamID:@"ABCDEFGHIJ" platformBinary:NO]);
+
+  // Exact rules never match through the fuzzy path.
+  SNTRule* exact = [[SNTRule alloc] initWithIdentifier:@"ABCDEFGHIJ:TeamViewer"
+                                                 state:SNTRuleStateBlock
+                                                  type:SNTRuleTypeProcessName];
+  XCTAssertFalse([exact matchesValue:@"TeamViewer" teamID:@"ABCDEFGHIJ" platformBinary:NO]);
+}
+
+- (void)testFuzzyMatchLengthBounds {
+  // A pattern longer than the bound is rejected at parse time.
+  NSString* longPattern = [@"" stringByPaddingToLength:2000 withString:@"a" startingAtIndex:0];
+  NSError* err;
+  SNTRule* sut = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : longPattern,
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  }
+                                               error:&err];
+  XCTAssertNil(sut);
+  XCTAssertNotNil(err);
+
+  // A within-bound pattern parses, but an over-bound value is treated as a
+  // non-match rather than running the matcher on an absurdly long input.
+  SNTRule* contains = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"evil",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  }
+                                                    error:nil];
+  XCTAssertNotNil(contains);
+  NSString* longValue =
+      [[@"" stringByPaddingToLength:2000 withString:@"x" startingAtIndex:0]
+          stringByAppendingString:@"evil"];
+  XCTAssertFalse([contains matchesValue:longValue teamID:nil platformBinary:NO]);
+  // The same pattern still matches a normal-length value.
+  XCTAssertTrue([contains matchesValue:@"evilapp" teamID:nil platformBinary:NO]);
 }
 
 - (void)testInitWithDictionaryInvalid {

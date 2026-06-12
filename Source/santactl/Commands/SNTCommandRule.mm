@@ -82,6 +82,10 @@ REGISTER_COMMAND_NAME(@"rule")
           @"    --certificate: add or check a certificate sha256 rule instead of binary\n"
           @"    --cdhash: add or check a cdhash rule instead of binary\n"
           @"    --bundle-id: add or check a bundle ID rule instead of binary (see notes)\n"
+          @"    --process-name: add or check a process name rule instead of binary (see notes)\n"
+          @"    --contains: match the identifier as a substring (TeamID/BundleID/ProcessName only)\n"
+          @"    --regex: match the identifier as an ICU regular expression "
+          @"(TeamID/BundleID/ProcessName only)\n"
           @"    --file-access: Check a path for associated File Access rules. Requires --path.\n"
 #ifdef DEBUG
           @"    --force: allow manual changes even when SyncBaseUrl is set\n"
@@ -108,6 +112,26 @@ REGISTER_COMMAND_NAME(@"rule")
           @"`platform:identifier`) composite format. The TeamID prefix is "
           @"mandatory: CFBundleIdentifier is attacker-controlled, so a rule "
           @"keyed on the bundle ID alone would be unsafe.\n"
+          @"\n"
+          @"    Process name rules use the same `TeamID:identifier` (or "
+          @"`platform:identifier`) composite format, where identifier is the "
+          @"process name (the basename of the executing binary). The TeamID "
+          @"prefix is mandatory: a process name is attacker-controlled (a binary "
+          @"can be renamed freely), so a rule keyed on the name alone would be "
+          @"unsafe.\n"
+          @"\n"
+          @"    --contains and --regex are supported for --teamid, --bundle-id, and\n"
+          @"    --process-name rules. Provide the pattern with --identifier (not\n"
+          @"    --path). The pattern matches the bare value (process name, bundle\n"
+          @"    id, or team id). For bundle-id/process-name rules you may optionally\n"
+          @"    anchor the pattern to a signer with a `TeamID:` (or `platform:`)\n"
+          @"    prefix, e.g. `--bundle-id --regex --identifier 'ABCDEFGHIJ:com\\\\.evil\\\\..*'`;\n"
+          @"    an anchored rule only matches binaries signed by that team. Without\n"
+          @"    an anchor the pattern matches any binary, including unsigned ones.\n"
+          @"    Note: the text before the first ':' is treated as an anchor when it\n"
+          @"    is exactly a 10-character alphanumeric TeamID or the word 'platform';\n"
+          @"    if your pattern legitimately begins that way, it will be parsed as an\n"
+          @"    anchor. Patterns are limited to 1024 characters.\n"
           @"\n"
           @"  Importing / Exporting Rules:\n"
           @"    If santa is not configured to use a sync server one can export\n"
@@ -145,6 +169,7 @@ REGISTER_COMMAND_NAME(@"rule")
   NSString* identifier;
   SNTRuleState state = SNTRuleStateUnknown;
   SNTRuleType type = SNTRuleTypeBinary;
+  SNTRuleMatchType matchType = SNTRuleMatchTypeExact;
   NSString *celExpr, *customMsg, *customURL, *comment;
 
   NSString* path;
@@ -192,6 +217,15 @@ REGISTER_COMMAND_NAME(@"rule")
     } else if ([arg caseInsensitiveCompare:@"--bundleid"] == NSOrderedSame ||
                [arg caseInsensitiveCompare:@"--bundle-id"] == NSOrderedSame) {
       type = SNTRuleTypeBundleID;
+    } else if ([arg caseInsensitiveCompare:@"--processname"] == NSOrderedSame ||
+               [arg caseInsensitiveCompare:@"--process-name"] == NSOrderedSame) {
+      type = SNTRuleTypeProcessName;
+    } else if ([arg caseInsensitiveCompare:@"--exact"] == NSOrderedSame) {
+      matchType = SNTRuleMatchTypeExact;
+    } else if ([arg caseInsensitiveCompare:@"--contains"] == NSOrderedSame) {
+      matchType = SNTRuleMatchTypeContains;
+    } else if ([arg caseInsensitiveCompare:@"--regex"] == NSOrderedSame) {
+      matchType = SNTRuleMatchTypeRegex;
     } else if ([arg caseInsensitiveCompare:@"--file-access"] == NSOrderedSame) {
       faaLookup = YES;
     } else if ([arg caseInsensitiveCompare:@"--path"] == NSOrderedSame) {
@@ -343,8 +377,18 @@ REGISTER_COMMAND_NAME(@"rule")
     return;
   }
 
-  if (path) {
-    SNTFileInfo* fi = [[SNTFileInfo alloc] initWithPath:path];
+  // Contains/Regex rules are authored as patterns via --identifier; deriving a
+  // concrete identifier from a specific binary's --path would be nonsensical.
+  if (matchType != SNTRuleMatchTypeExact && path) {
+    [self printErrorUsageAndExit:
+              @"--contains/--regex rules use a pattern from --identifier, not --path"];
+  }
+
+  // Retained beyond the block below so --check can also evaluate fuzzy rules
+  // against the binary's raw identifiers.
+  SNTFileInfo* fi = nil;
+  if (path && matchType == SNTRuleMatchTypeExact) {
+    fi = [[SNTFileInfo alloc] initWithPath:path];
     if (!fi.path) {
       [self printErrorUsageAndExit:@"Provided path was not a plain file"];
     }
@@ -387,6 +431,27 @@ REGISTER_COMMAND_NAME(@"rule")
                   @"Binary at path is unsigned or has no TeamID; --bundle-id rules require an "
                   @"authenticated signer"];
       }
+    } else if (type == SNTRuleTypeProcessName) {
+      // ProcessName rules require an authenticated TeamID prefix to be
+      // meaningful (the process name alone is attacker-controlled). When the
+      // user points us at a path we derive the prefix from the binary's code
+      // signature and the process name from the path's basename so they don't
+      // have to type it out.
+      NSString* processName = fi.path.lastPathComponent;
+      if (!processName.length) {
+        [self printErrorUsageAndExit:
+                  @"Provided path has no process name; --process-name rules require a binary"];
+      }
+      MOLCodesignChecker* cs = [fi codesignCheckerWithError:NULL];
+      if (cs.teamID.length) {
+        identifier = [NSString stringWithFormat:@"%@:%@", cs.teamID, processName];
+      } else if (cs.platformBinary) {
+        identifier = [NSString stringWithFormat:@"platform:%@", processName];
+      } else {
+        [self printErrorUsageAndExit:
+                  @"Binary at path is unsigned or has no TeamID; --process-name rules require an "
+                  @"authenticated signer"];
+      }
     }
 
     if (!comment) {
@@ -413,6 +478,7 @@ REGISTER_COMMAND_NAME(@"rule")
   SNTRule* newRule = [[SNTRule alloc] initWithIdentifier:identifier
                                                    state:state
                                                     type:type
+                                               matchType:matchType
                                                customMsg:customMsg
                                                customURL:customURL
                                                timestamp:0
@@ -424,7 +490,7 @@ REGISTER_COMMAND_NAME(@"rule")
 
   if (check) {
     if (!newRule.identifier) return [self printErrorUsageAndExit:@"--check requires --identifier"];
-    return [self printStateOfRule:newRule daemonConnection:self.daemonConn];
+    return [self printStateOfRule:newRule fileInfo:fi daemonConnection:self.daemonConn];
   }
 
   if (newRule.state == SNTRuleStateUnknown) {
@@ -465,6 +531,7 @@ REGISTER_COMMAND_NAME(@"rule")
                                   case SNTRuleTypeSigningID: ruleType = @"Signing ID"; break;
                                   case SNTRuleTypeCDHash: ruleType = @"CDHash"; break;
                                   case SNTRuleTypeBundleID: ruleType = @"Bundle ID"; break;
+                                  case SNTRuleTypeProcessName: ruleType = @"Process name"; break;
                                   default: ruleType = @"(Unknown type)"; break;
                                 }
                                 if (newRule.state == SNTRuleStateRemove) {
@@ -478,9 +545,12 @@ REGISTER_COMMAND_NAME(@"rule")
                               }];
 }
 
-- (void)printStateOfRule:(SNTRule*)rule daemonConnection:(MOLXPCConnection*)daemonConn {
+- (void)printStateOfRule:(SNTRule*)rule
+                fileInfo:(SNTFileInfo*)fileInfo
+        daemonConnection:(MOLXPCConnection*)daemonConn {
   id<SNTDaemonControlXPC> rop = [daemonConn synchronousRemoteObjectProxy];
   __block NSString* output = @"No matching rule exists";
+  __block SNTRule* matched = nil;
 
   struct RuleIdentifiers identifiers = {
       .cdhash = (rule.type == SNTRuleTypeCDHash) ? rule.identifier : nil,
@@ -489,13 +559,29 @@ REGISTER_COMMAND_NAME(@"rule")
       .certificateSHA256 = (rule.type == SNTRuleTypeCertificate) ? rule.identifier : nil,
       .teamID = (rule.type == SNTRuleTypeTeamID) ? rule.identifier : nil,
       .bundleID = (rule.type == SNTRuleTypeBundleID) ? rule.identifier : nil,
+      .processName = (rule.type == SNTRuleTypeProcessName) ? rule.identifier : nil,
   };
 
   [rop databaseRuleForIdentifiers:[[SNTRuleIdentifiers alloc] initWithRuleIdentifiers:identifiers]
                             reply:^(SNTRule* r) {
-                              if (r) output = [r stringifyWithColor:(isatty(STDOUT_FILENO) == 1)];
+                              matched = r;
                             }];
 
+  // When checking a concrete binary (--path) and no exact rule matched, also
+  // evaluate Contains/Regex rules against the binary's raw identifiers. Exact
+  // rules take precedence, so this only runs on an exact miss.
+  if (!matched && fileInfo) {
+    MOLCodesignChecker* csc = [fileInfo codesignCheckerWithError:NULL];
+    [rop databaseFuzzyRuleForTeamID:csc.teamID
+                           bundleID:fileInfo.bundleIdentifier
+                        processName:fileInfo.path.lastPathComponent
+                     platformBinary:csc.platformBinary
+                              reply:^(SNTRule* r) {
+                                matched = r;
+                              }];
+  }
+
+  if (matched) output = [matched stringifyWithColor:(isatty(STDOUT_FILENO) == 1)];
   printf("%s\n", output.UTF8String);
   exit(0);
 }

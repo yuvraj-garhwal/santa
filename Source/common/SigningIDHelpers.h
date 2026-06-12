@@ -56,3 +56,20 @@ NSString* _Nullable FormatSigningID(NSString* _Nullable signingID, NSString* _Nu
 */
 NSString* _Nullable FormatBundleID(NSString* _Nullable bundleID, NSString* _Nullable teamID,
                                    BOOL isPlatformBinary);
+
+/**
+  Return a string representing the composite ProcessName rule key
+  (`<TeamID>:<process name>` or `platform:<process name>`), matching the format
+  SNTRuleTypeProcessName rules are stored under.
+
+  Returns nil when there is no process name, or when the binary lacks both a
+  TeamID and the platform-binary marker — bare process names are intentionally
+  not looked up because the process name is attacker-controlled (a binary can be
+  renamed freely).
+
+  @param processName The basename of the executing binary.
+  @param teamID The team ID (may be nil).
+  @param isPlatformBinary Whether the binary is a platform binary.
+*/
+NSString* _Nullable FormatProcessName(NSString* _Nullable processName, NSString* _Nullable teamID,
+                                      BOOL isPlatformBinary);

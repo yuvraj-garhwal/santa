@@ -26,10 +26,22 @@
 // https://developer.apple.com/help/account/manage-your-team/locate-your-team-id/
 static const NSUInteger kExpectedTeamIDLength = 10;
 
+// Upper bound on the length of a Contains/Regex match pattern and of the binary
+// identifier it is tested against. The legitimate inputs (TeamID, bundle id,
+// process name) are short — a few dozen bytes — so this cap is far above any
+// real value. Its purpose is defense-in-depth: it bounds the work an ICU regex
+// can do per exec decision, since matchesValue: runs synchronously inside the
+// Endpoint Security authorization callback where catastrophic backtracking on a
+// long input could stall process launches machine-wide.
+static const NSUInteger kMaxFuzzyMatchLength = 1024;
+
 @interface SNTRule ()
 @property(readwrite) NSUInteger timestamp;
 @property(readwrite) SNTRuleState state;
 @property(readwrite) SNTRuleType type;
+@property(readwrite) SNTRuleMatchType matchType;
+@property(readwrite) NSString* anchorTeamID;
+@property(readwrite) NSString* matchPattern;
 @property(readwrite) NSString* customMsg;
 @property(readwrite) NSString* customURL;
 @property(readwrite) NSString* comment;
@@ -37,6 +49,9 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 @property(readwrite) NSString* celExpr;
 @property(readwrite) NSString* seatbeltPolicy;
 @property(readwrite) int64_t ruleId;
+// Lazily-compiled regex for SNTRuleMatchTypeRegex rules, cached so the pattern
+// is only compiled once per rule object (rule objects are cached in the table).
+@property NSRegularExpression* compiledRegex;
 @end
 
 @implementation SNTRule
@@ -44,6 +59,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
 - (instancetype)initWithIdentifier:(NSString*)identifier
                              state:(SNTRuleState)state
                               type:(SNTRuleType)type
+                         matchType:(SNTRuleMatchType)matchType
                          customMsg:(NSString*)customMsg
                          customURL:(NSString*)customURL
                          timestamp:(NSUInteger)timestamp
@@ -64,7 +80,21 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         characterSetWithCharactersInString:
             @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"] invertedSet];
 
-    switch (type) {
+    _matchType = matchType;
+
+    // Contains/Regex rules follow a different validation/normalization path:
+    // the identifier is a pattern (with an optional TeamID anchor) rather than
+    // an exact key, so the per-type exact-format validation below is skipped.
+    if (matchType != SNTRuleMatchTypeExact) {
+      if (![self parseFuzzyRuleIdentifier:&identifier
+                                     type:type
+                                matchType:matchType
+                                 nonAlnum:nonAlnum
+                                    error:error]) {
+        return nil;
+      }
+    } else
+      switch (type) {
       case SNTRuleTypeBinary: OS_FALLTHROUGH;
       case SNTRuleTypeCertificate: {
         if (identifier.length != (CC_SHA256_DIGEST_LENGTH * 2) ||
@@ -151,14 +181,20 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         break;
       }
 
-      case SNTRuleTypeBundleID: {
-        // BundleID rules are keyed on `<TEAMID>:<CFBundleIdentifier>` (or
-        // `platform:<CFBundleIdentifier>` for Apple platform binaries). Because
-        // CFBundleIdentifier alone is attacker-controlled (anyone can ship a
-        // bundle with a chosen identifier), we require pairing with an
-        // authenticated TeamID prefix at insert time.
-        NSArray* bidComponents = [identifier componentsSeparatedByString:@":"];
-        if (!bidComponents || bidComponents.count < 2) {
+      case SNTRuleTypeBundleID:
+      case SNTRuleTypeProcessName: {
+        // BundleID and ProcessName rules share an identical key format:
+        //   `<TEAMID>:<value>` (or `platform:<value>` for Apple platform
+        //   binaries), where <value> is the CFBundleIdentifier or the process
+        //   name respectively.
+        //
+        // Both the CFBundleIdentifier and the process name are attacker-
+        // controlled on their own (anyone can ship a bundle with a chosen
+        // identifier, or rename a binary), so we require pairing them with an
+        // authenticated TeamID prefix at insert time. The validation is
+        // value-agnostic, so the two rule types are handled together here.
+        NSArray* components = [identifier componentsSeparatedByString:@":"];
+        if (!components || components.count < 2) {
           [SNTError populateError:error
                          withCode:SNTErrorCodeRuleInvalidIdentifier
                            format:@"Rule received with invalid identifier for its type %@",
@@ -166,7 +202,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
           return nil;
         }
 
-        NSString* teamID = bidComponents[0];
+        NSString* teamID = components[0];
         BOOL isPlatform = [[teamID lowercaseString] isEqualToString:@"platform"];
         if (!isPlatform) {
           if (teamID.length != kExpectedTeamIDLength ||
@@ -179,10 +215,11 @@ static const NSUInteger kExpectedTeamIDLength = 10;
           }
         }
 
-        NSString* bundleID =
-            [[bidComponents subarrayWithRange:NSMakeRange(1, bidComponents.count - 1)]
-                componentsJoinedByString:@":"];
-        if (bundleID.length == 0) {
+        // The value may legally contain ":" (e.g. a bundle ID), so rejoin all
+        // components after the TeamID prefix.
+        NSString* value = [[components subarrayWithRange:NSMakeRange(1, components.count - 1)]
+            componentsJoinedByString:@":"];
+        if (value.length == 0) {
           [SNTError populateError:error
                          withCode:SNTErrorCodeRuleInvalidIdentifier
                            format:@"Rule received with invalid identifier for its type %@",
@@ -191,7 +228,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
         }
 
         teamID = isPlatform ? [teamID lowercaseString] : [teamID uppercaseString];
-        identifier = [NSString stringWithFormat:@"%@:%@", teamID, bundleID];
+        identifier = [NSString stringWithFormat:@"%@:%@", teamID, value];
         break;
       }
 
@@ -242,6 +279,91 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   return self;
 }
 
+// Validates and canonicalizes a Contains/Regex rule identifier. On success
+// updates *identifierRef to the canonical stored form and populates
+// self.anchorTeamID / self.matchPattern. Returns NO (and populates `error`) if
+// the rule type doesn't support fuzzy matching, the pattern is empty, or a
+// Regex pattern fails to compile.
+- (BOOL)parseFuzzyRuleIdentifier:(NSString**)identifierRef
+                            type:(SNTRuleType)type
+                       matchType:(SNTRuleMatchType)matchType
+                        nonAlnum:(NSCharacterSet*)nonAlnum
+                           error:(NSError**)error {
+  // Fuzzy matching is only meaningful for the human-readable identifier types.
+  // A substring/regex of a hash or signature is nonsensical.
+  if (type != SNTRuleTypeTeamID && type != SNTRuleTypeBundleID &&
+      type != SNTRuleTypeProcessName) {
+    [SNTError populateError:error
+                   withCode:SNTErrorCodeRuleInvalidRuleType
+                     format:@"Contains/Regex match types are only supported for TeamID, BundleID, "
+                            @"and ProcessName rules %@",
+                            [self invalidIdentifier:*identifierRef forType:type]];
+    return NO;
+  }
+
+  NSString* identifier = *identifierRef;
+  NSString* anchorTeamID = nil;
+  NSString* pattern = identifier;
+
+  // BundleID/ProcessName fuzzy rules may carry an optional `<TEAMID>:` (or
+  // `platform:`) anchor. When present, the binary's signer must match the
+  // anchor exactly and the pattern is applied to the value portion. TeamID
+  // rules match the team id itself, so there is no anchor to parse.
+  if (type == SNTRuleTypeBundleID || type == SNTRuleTypeProcessName) {
+    NSRange colon = [identifier rangeOfString:@":"];
+    if (colon.location != NSNotFound) {
+      NSString* prefix = [identifier substringToIndex:colon.location];
+      NSString* rest = [identifier substringFromIndex:colon.location + 1];
+      BOOL isPlatform = [[prefix lowercaseString] isEqualToString:@"platform"];
+      BOOL isTeamID = (prefix.length == kExpectedTeamIDLength &&
+                       [prefix rangeOfCharacterFromSet:nonAlnum].location == NSNotFound);
+      if (isPlatform || isTeamID) {
+        anchorTeamID = isPlatform ? @"platform" : [prefix uppercaseString];
+        pattern = rest;
+      }
+    }
+  }
+
+  if (pattern.length == 0) {
+    [SNTError populateError:error
+                   withCode:SNTErrorCodeRuleInvalidIdentifier
+                     format:@"Rule received with empty match pattern %@",
+                            [self invalidIdentifier:identifier forType:type]];
+    return NO;
+  }
+
+  if (pattern.length > kMaxFuzzyMatchLength) {
+    [SNTError populateError:error
+                   withCode:SNTErrorCodeRuleInvalidIdentifier
+                     format:@"Rule received with match pattern exceeding %lu characters %@",
+                            (unsigned long)kMaxFuzzyMatchLength,
+                            [self invalidIdentifier:identifier forType:type]];
+    return NO;
+  }
+
+  if (matchType == SNTRuleMatchTypeRegex) {
+    NSError* reError;
+    NSRegularExpression* re = [NSRegularExpression regularExpressionWithPattern:pattern
+                                                                       options:0
+                                                                         error:&reError];
+    if (!re) {
+      [SNTError populateError:error
+                     withCode:SNTErrorCodeRuleInvalidIdentifier
+                       format:@"Rule received with invalid regular expression '%@': %@", pattern,
+                              reError.localizedDescription];
+      return NO;
+    }
+  }
+
+  // Store a canonical form so the same anchor/pattern always serializes
+  // identically (the anchor's TeamID is upper-cased above).
+  *identifierRef = anchorTeamID ? [NSString stringWithFormat:@"%@:%@", anchorTeamID, pattern]
+                                : pattern;
+  self.anchorTeamID = anchorTeamID;
+  self.matchPattern = pattern;
+  return YES;
+}
+
 - (instancetype)initWithIdentifier:(NSString*)identifier
                              state:(SNTRuleState)state
                               type:(SNTRuleType)type
@@ -253,6 +375,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   self = [self initWithIdentifier:identifier
                             state:state
                              type:type
+                        matchType:SNTRuleMatchTypeExact
                         customMsg:customMsg
                         customURL:customURL
                         timestamp:0
@@ -274,6 +397,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   return [self initWithIdentifier:identifier
                             state:state
                              type:type
+                        matchType:SNTRuleMatchTypeExact
                         customMsg:nil
                         customURL:nil
                         timestamp:0
@@ -292,6 +416,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     @(SNTRuleTypeCertificate) : kRuleTypeCertificate,
     @(SNTRuleTypeTeamID) : kRuleTypeTeamID,
     @(SNTRuleTypeBundleID) : kRuleTypeBundleID,
+    @(SNTRuleTypeProcessName) : kRuleTypeProcessName,
   };
 
   return [NSString stringWithFormat:@"(rule type: %@, identifier: %@)",
@@ -392,6 +517,8 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     type = SNTRuleTypeCDHash;
   } else if ([ruleTypeString isEqual:kRuleTypeBundleID]) {
     type = SNTRuleTypeBundleID;
+  } else if ([ruleTypeString isEqual:kRuleTypeProcessName]) {
+    type = SNTRuleTypeProcessName;
   } else {
     [SNTError populateError:error
                    withCode:SNTErrorCodeRuleInvalidRuleType
@@ -419,9 +546,30 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     celExpr = nil;
   }
 
+  // match_type is optional and defaults to EXACT, so rules authored before this
+  // field existed continue to parse unchanged.
+  SNTRuleMatchType matchType = SNTRuleMatchTypeExact;
+  NSString* matchTypeString = dict[kRuleMatchType];
+  if ([matchTypeString isKindOfClass:[NSString class]] && matchTypeString.length) {
+    NSString* upper = [matchTypeString uppercaseString];
+    if ([upper isEqual:kRuleMatchTypeExact]) {
+      matchType = SNTRuleMatchTypeExact;
+    } else if ([upper isEqual:kRuleMatchTypeContains]) {
+      matchType = SNTRuleMatchTypeContains;
+    } else if ([upper isEqual:kRuleMatchTypeRegex]) {
+      matchType = SNTRuleMatchTypeRegex;
+    } else {
+      [SNTError populateError:error
+                     withCode:SNTErrorCodeRuleInvalidRuleType
+                       format:@"Rule received with invalid match type '%@'", matchTypeString];
+      return nil;
+    }
+  }
+
   return [self initWithIdentifier:identifier
                             state:state
                              type:type
+                        matchType:matchType
                         customMsg:customMsg
                         customURL:customURL
                         timestamp:0
@@ -450,6 +598,9 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   ENCODE(coder, identifier);
   ENCODE_BOXABLE(coder, state);
   ENCODE_BOXABLE(coder, type);
+  ENCODE_BOXABLE(coder, matchType);
+  ENCODE(coder, anchorTeamID);
+  ENCODE(coder, matchPattern);
   ENCODE(coder, customMsg);
   ENCODE(coder, customURL);
   ENCODE_BOXABLE(coder, timestamp);
@@ -466,6 +617,9 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     DECODE(decoder, identifier, NSString);
     DECODE_SELECTOR(decoder, state, NSNumber, intValue);
     DECODE_SELECTOR(decoder, type, NSNumber, intValue);
+    DECODE_SELECTOR(decoder, matchType, NSNumber, integerValue);
+    DECODE(decoder, anchorTeamID, NSString);
+    DECODE(decoder, matchPattern, NSString);
     DECODE(decoder, customMsg, NSString);
     DECODE(decoder, customURL, NSString);
     DECODE_SELECTOR(decoder, timestamp, NSNumber, unsignedIntegerValue);
@@ -503,16 +657,26 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     case SNTRuleTypeSigningID: return kRuleTypeSigningID;
     case SNTRuleTypeCDHash: return kRuleTypeCDHash;
     case SNTRuleTypeBundleID: return kRuleTypeBundleID;
+    case SNTRuleTypeProcessName: return kRuleTypeProcessName;
     // This should never be hit. If we have rule types of Unknown then there's a
     // coding error somewhere.
     default: return @"Unknown";
   }
 }
 
+- (NSString*)matchTypeToString:(SNTRuleMatchType)matchType {
+  switch (matchType) {
+    case SNTRuleMatchTypeExact: return kRuleMatchTypeExact;
+    case SNTRuleMatchTypeContains: return kRuleMatchTypeContains;
+    case SNTRuleMatchTypeRegex: return kRuleMatchTypeRegex;
+    default: return kRuleMatchTypeExact;
+  }
+}
+
 // Returns an NSDictionary representation of the rule. Primarily use for
 // exporting rules.
 - (NSDictionary*)dictionaryRepresentation {
-  return @{
+  NSMutableDictionary* dict = [@{
     kRuleIdentifier : self.identifier,
     kRulePolicy : [self ruleStateToPolicyString:self.state],
     kRuleType : [self ruleTypeToString:self.type],
@@ -520,7 +684,12 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     kRuleCustomURL : self.customURL ?: @"",
     kRuleComment : self.comment ?: @"",
     kRuleCELExpr : self.celExpr ?: @"",
-  };
+  } mutableCopy];
+  // Only emit match_type for fuzzy rules so exact-rule exports remain unchanged.
+  if (self.matchType != SNTRuleMatchTypeExact) {
+    dict[kRuleMatchType] = [self matchTypeToString:self.matchType];
+  }
+  return dict;
 }
 
 - (BOOL)isEqual:(id)other {
@@ -529,6 +698,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   SNTRule* o = other;
   return (
       [self.identifier isEqual:o.identifier] && self.state == o.state && self.type == o.type &&
+      self.matchType == o.matchType &&
       (self.celExpr == o.celExpr || [self.celExpr isEqual:o.celExpr]) &&
       (self.seatbeltPolicy == o.seatbeltPolicy || [self.seatbeltPolicy isEqual:o.seatbeltPolicy]));
 }
@@ -539,6 +709,7 @@ static const NSUInteger kExpectedTeamIDLength = 10;
   result = prime * result + [self.identifier hash];
   result = prime * result + self.state;
   result = prime * result + self.type;
+  result = prime * result + self.matchType;
   result = prime * result + [self.celExpr hash];
   result = prime * result + [self.seatbeltPolicy hash];
   return result;
@@ -587,9 +758,15 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     case SNTRuleTypeCertificate: [output appendString:@"Certificate"]; break;
     case SNTRuleTypeTeamID: [output appendString:@"TeamID"]; break;
     case SNTRuleTypeBundleID: [output appendString:@"BundleID"]; break;
+    case SNTRuleTypeProcessName: [output appendString:@"ProcessName"]; break;
     default:
       output = [NSMutableString stringWithFormat:@"Unexpected rule type: %ld", self.type];
       break;
+  }
+
+  // Surface the match type for fuzzy rules (Exact is the implicit default).
+  if (self.matchType != SNTRuleMatchTypeExact) {
+    [output appendFormat:@", %@", [self matchTypeToString:self.matchType]];
   }
 
   // Add additional attributes
@@ -625,6 +802,50 @@ static const NSUInteger kExpectedTeamIDLength = 10;
     [output appendString:[NSString stringWithFormat:@"\nlast access date: %@", [date description]]];
   }
   return output;
+}
+
+#pragma mark Fuzzy Matching
+
+- (BOOL)matchesValue:(NSString*)value
+              teamID:(NSString*)teamID
+      platformBinary:(BOOL)platformBinary {
+  // Exact rules never match through this path; they go through the rule table's
+  // hashed equality lookup.
+  if (self.matchType == SNTRuleMatchTypeExact) return NO;
+  if (value.length == 0 || self.matchPattern.length == 0) return NO;
+
+  // Bound the input length before running a (potentially backtracking) regex on
+  // the synchronous exec-decision path. Legitimate identifiers are short; an
+  // over-long value is not a real bundle id / process name / team id, so it is
+  // safe to treat as a non-match rather than risk stalling the ES callback.
+  if (value.length > kMaxFuzzyMatchLength) return NO;
+
+  // Anchored rules require the binary's signer to match exactly before the
+  // pattern is even considered. This is what keeps an anchored fuzzy rule
+  // scoped to a single, authenticated developer.
+  if (self.anchorTeamID) {
+    NSString* signer = platformBinary ? @"platform" : [teamID uppercaseString];
+    if (![signer isEqualToString:self.anchorTeamID]) return NO;
+  }
+
+  switch (self.matchType) {
+    case SNTRuleMatchTypeContains:
+      return [value rangeOfString:self.matchPattern].location != NSNotFound;
+    case SNTRuleMatchTypeRegex: {
+      if (!self.compiledRegex) {
+        self.compiledRegex = [NSRegularExpression regularExpressionWithPattern:self.matchPattern
+                                                                       options:0
+                                                                         error:nil];
+      }
+      // A pattern that failed to compile should have been rejected at insert
+      // time; treat a nil regex here as a non-match rather than crashing.
+      if (!self.compiledRegex) return NO;
+      return [self.compiledRegex numberOfMatchesInString:value
+                                                 options:0
+                                                   range:NSMakeRange(0, value.length)] > 0;
+    }
+    default: return NO;
+  }
 }
 
 #pragma mark Last-access Timestamp

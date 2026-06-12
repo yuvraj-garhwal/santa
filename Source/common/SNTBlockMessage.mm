@@ -172,6 +172,10 @@ static id EncodedValueOrNull(id value) {
     case SNTEventStateBlockBundleID:
       reason = NSLocalizedString(@"Bundle ID rule", @"Block reason for Bundle ID rule match");
       break;
+    case SNTEventStateBlockProcessName:
+      reason =
+          NSLocalizedString(@"Process name rule", @"Block reason for Process name rule match");
+      break;
     case SNTEventStateBlockScope:
       reason =
           NSLocalizedString(@"Blocked path regex", @"Block reason for blocked path regex match");

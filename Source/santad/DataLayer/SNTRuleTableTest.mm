@@ -130,6 +130,15 @@
   return r;
 }
 
+- (SNTRule*)_exampleProcessNameRule {
+  SNTRule* r = [[SNTRule alloc] init];
+  r.identifier = @"ABCDEFGHIJ:TeamViewer";
+  r.state = SNTRuleStateBlock;
+  r.type = SNTRuleTypeProcessName;
+  r.customMsg = @"A process name rule";
+  return r;
+}
+
 - (SNTFileAccessRule*)_exampleFileAccessAddRuleWithName:(NSString*)name {
   return [[SNTFileAccessRule alloc]
       initAddRuleWithName:name
@@ -632,6 +641,226 @@
   XCTAssertNotNil(r);
   XCTAssertEqual(r.type, SNTRuleTypeBinary);
   XCTAssertEqual(r.state, SNTRuleStateAllow);
+}
+
+- (void)testFetchProcessNameRule {
+  [self.sut addExecutionRules:@[ [self _exampleBinaryRule], [self _exampleProcessNameRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  XCTAssertEqual([self.sut processNameRuleCount], 1);
+
+  SNTRule* r = [self.sut executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                                         .processName = @"ABCDEFGHIJ:TeamViewer",
+                                                     }];
+  XCTAssertNotNil(r);
+  XCTAssertEqualObjects(r.identifier, @"ABCDEFGHIJ:TeamViewer");
+  XCTAssertEqual(r.type, SNTRuleTypeProcessName);
+
+  // A process name rule for one team must NOT match the same process name
+  // shipped under a different team's signature.
+  r = [self.sut executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                                .processName = @"ZZZZZZZZZZ:TeamViewer",
+                                            }];
+  XCTAssertNil(r);
+
+  // Same TeamID, different process name must also miss.
+  r = [self.sut executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                                .processName = @"ABCDEFGHIJ:OtherApp",
+                                            }];
+  XCTAssertNil(r);
+}
+
+- (void)testProcessNameLowerPrecedenceThanBinary {
+  // A Binary ALLOW rule must override a ProcessName BLOCK rule when both match.
+  SNTRule* binAllow = [[SNTRule alloc] init];
+  binAllow.identifier = @"b7c1e3fd640c5f211c89b02c2c6122f78ce322aa5c56eb0bb54bc422a8f8b670";
+  binAllow.state = SNTRuleStateAllow;
+  binAllow.type = SNTRuleTypeBinary;
+
+  [self.sut addExecutionRules:@[ binAllow, [self _exampleProcessNameRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  SNTRule* r = [self.sut
+      executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                      .binarySHA256 = binAllow.identifier,
+                                      .processName = @"ABCDEFGHIJ:TeamViewer",
+                                  }];
+  XCTAssertNotNil(r);
+  XCTAssertEqual(r.type, SNTRuleTypeBinary);
+  XCTAssertEqual(r.state, SNTRuleStateAllow);
+}
+
+- (void)testProcessNameLowerPrecedenceThanBundleID {
+  // ProcessName is the weakest signal, so a BundleID rule must win when both
+  // a BundleID and a ProcessName rule match the same execution.
+  SNTRule* bundleAllow = [[SNTRule alloc] init];
+  bundleAllow.identifier = @"ABCDEFGHIJ:com.example.app";
+  bundleAllow.state = SNTRuleStateAllow;
+  bundleAllow.type = SNTRuleTypeBundleID;
+
+  [self.sut addExecutionRules:@[ bundleAllow, [self _exampleProcessNameRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  SNTRule* r = [self.sut
+      executionRuleForIdentifiers:(struct RuleIdentifiers){
+                                      .bundleID = @"ABCDEFGHIJ:com.example.app",
+                                      .processName = @"ABCDEFGHIJ:TeamViewer",
+                                  }];
+  XCTAssertNotNil(r);
+  XCTAssertEqual(r.type, SNTRuleTypeBundleID);
+  XCTAssertEqual(r.state, SNTRuleStateAllow);
+}
+
+- (SNTRule*)_exampleProcessNameContainsRule {
+  return [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  }
+                                       error:nil];
+}
+
+- (void)testFuzzyContainsRuleMatch {
+  [self.sut addExecutionRules:@[ [self _exampleProcessNameContainsRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  // The exact (hashed) lookup must never return a fuzzy rule.
+  SNTRule* exact = [self.sut
+      executionRuleForIdentifiers:(struct RuleIdentifiers){.processName = @"TeamViewer"}];
+  XCTAssertNil(exact);
+
+  // Fuzzy lookup matches a process name containing the pattern, regardless of signer.
+  SNTRule* r = [self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:nil
+                                         processName:@"TeamViewer_Host"
+                                      platformBinary:NO];
+  XCTAssertNotNil(r);
+  XCTAssertEqual(r.type, SNTRuleTypeProcessName);
+  XCTAssertEqual(r.matchType, SNTRuleMatchTypeContains);
+
+  // A process name that doesn't contain the pattern misses.
+  r = [self.sut fuzzyExecutionRuleForTeamID:nil
+                                   bundleID:nil
+                                processName:@"Firefox"
+                             platformBinary:NO];
+  XCTAssertNil(r);
+}
+
+- (void)testFuzzyRegexAnchoredRule {
+  SNTRule* anchored = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"ABCDEFGHIJ:com\\.evil\\..*",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"BUNDLE_ID",
+    @"match_type" : @"REGEX",
+  }
+                                                    error:nil];
+  [self.sut addExecutionRules:@[ anchored ] ruleCleanup:SNTRuleCleanupNone errors:nil];
+
+  // Matching team and value.
+  SNTRule* r = [self.sut fuzzyExecutionRuleForTeamID:@"ABCDEFGHIJ"
+                                            bundleID:@"com.evil.thing"
+                                         processName:nil
+                                      platformBinary:NO];
+  XCTAssertNotNil(r);
+  XCTAssertEqual(r.type, SNTRuleTypeBundleID);
+
+  // The same bundle id under a different team must NOT match the anchored rule.
+  r = [self.sut fuzzyExecutionRuleForTeamID:@"ZZZZZZZZZZ"
+                                   bundleID:@"com.evil.thing"
+                                processName:nil
+                             platformBinary:NO];
+  XCTAssertNil(r);
+}
+
+- (void)testFuzzyCacheInvalidatedOnWrite {
+  XCTAssertNil([self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:nil
+                                         processName:@"TeamViewer"
+                                      platformBinary:NO]);
+
+  [self.sut addExecutionRules:@[ [self _exampleProcessNameContainsRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+
+  // The cache must rebuild after the write and surface the new rule.
+  XCTAssertNotNil([self.sut fuzzyExecutionRuleForTeamID:nil
+                                               bundleID:nil
+                                            processName:@"TeamViewer"
+                                         platformBinary:NO]);
+}
+
+- (void)testFuzzyStaticRulesTakePrecedenceOverDatabase {
+  // A DB rule and a static rule both match the same binary. Static must win,
+  // mirroring exact-rule precedence.
+  [self.sut addExecutionRules:@[ [self _exampleProcessNameContainsRule] ]
+                  ruleCleanup:SNTRuleCleanupNone
+                       errors:nil];
+  [self.sut updateStaticRules:@[ @{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"SILENT_BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  } ]];
+
+  SNTRule* r = [self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:nil
+                                         processName:@"TeamViewer_Host"
+                                      platformBinary:NO];
+  XCTAssertNotNil(r);
+  // The static rule is SILENT_BLOCKLIST; the DB rule is BLOCKLIST. Getting the
+  // silent state back proves the static rule was consulted first.
+  XCTAssertEqual(r.state, SNTRuleStateSilentBlock);
+}
+
+- (void)testFuzzyStaticCacheInvalidatedOnStaticRuleUpdate {
+  [self.sut updateStaticRules:@[ @{
+    @"identifier" : @"TeamViewer",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"PROCESS_NAME",
+    @"match_type" : @"CONTAINS",
+  } ]];
+  XCTAssertNotNil([self.sut fuzzyExecutionRuleForTeamID:nil
+                                               bundleID:nil
+                                            processName:@"TeamViewer"
+                                         platformBinary:NO]);
+
+  // Replacing the static set must invalidate the cached static fuzzy rules.
+  [self.sut updateStaticRules:@[]];
+  XCTAssertNil([self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:nil
+                                         processName:@"TeamViewer"
+                                      platformBinary:NO]);
+}
+
+- (void)testFuzzyPlatformAnchoredRule {
+  SNTRule* anchored = [[SNTRule alloc] initWithDictionary:@{
+    @"identifier" : @"platform:com.apple.Safari",
+    @"policy" : @"BLOCKLIST",
+    @"rule_type" : @"BUNDLE_ID",
+    @"match_type" : @"CONTAINS",
+  }
+                                                    error:nil];
+  XCTAssertNotNil(anchored);
+  [self.sut addExecutionRules:@[ anchored ] ruleCleanup:SNTRuleCleanupNone errors:nil];
+
+  // Only a platform binary with the matching bundle id matches.
+  SNTRule* r = [self.sut fuzzyExecutionRuleForTeamID:nil
+                                            bundleID:@"com.apple.Safari"
+                                         processName:nil
+                                      platformBinary:YES];
+  XCTAssertNotNil(r);
+
+  // Same bundle id from a non-platform (team-signed) binary does not match.
+  r = [self.sut fuzzyExecutionRuleForTeamID:@"ABCDEFGHIJ"
+                                   bundleID:@"com.apple.Safari"
+                                processName:nil
+                             platformBinary:NO];
+  XCTAssertNil(r);
 }
 
 - (void)testBadDatabase {

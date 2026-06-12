@@ -63,6 +63,9 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
                                                               .bundleID = FormatBundleID(
                                                                   cd.bundleIdentifier, cd.teamID,
                                                                   cd.platformBinary),
+                                                              .processName = FormatProcessName(
+                                                                  cd.processName, cd.teamID,
+                                                                  cd.platformBinary),
                                                           }
                                          andSigningStatus:cd.signingStatus];
 
@@ -450,6 +453,9 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
           {{SNTRuleTypeBundleID, SNTRuleStateAllow}, SNTEventStateAllowBundleID},
           {{SNTRuleTypeBundleID, SNTRuleStateSilentBlock}, SNTEventStateBlockBundleID},
           {{SNTRuleTypeBundleID, SNTRuleStateBlock}, SNTEventStateBlockBundleID},
+          {{SNTRuleTypeProcessName, SNTRuleStateAllow}, SNTEventStateAllowProcessName},
+          {{SNTRuleTypeProcessName, SNTRuleStateSilentBlock}, SNTEventStateBlockProcessName},
+          {{SNTRuleTypeProcessName, SNTRuleStateBlock}, SNTEventStateBlockProcessName},
           // Seatbelt rules start out as a block of the rule's type. If the
           // ancestor/sandbox check succeeds in the execution controller, the
           // decision is flipped to the matching allow state via
@@ -461,6 +467,7 @@ struct RuleIdentifiers CreateRuleIDs(SNTCachedDecision* cd) {
           {{SNTRuleTypeCertificate, SNTRuleStateSeatbelt}, SNTEventStateBlockCertificate},
           {{SNTRuleTypeTeamID, SNTRuleStateSeatbelt}, SNTEventStateBlockTeamID},
           {{SNTRuleTypeBundleID, SNTRuleStateSeatbelt}, SNTEventStateBlockBundleID},
+          {{SNTRuleTypeProcessName, SNTRuleStateSeatbelt}, SNTEventStateBlockProcessName},
       };
 
   auto iterator = decisions.find(std::pair<SNTRuleType, SNTRuleState>{type, state});
@@ -599,6 +606,11 @@ static void UpdateCachedDecisionSigningInfo(
   if (!cd.bundleIdentifier.length) {
     cd.bundleIdentifier = fileInfo.bundleIdentifier;
   }
+  // The process name (basename of the executing binary, equivalently
+  // CFBundleExecutable for app bundles) is needed for ProcessName rule lookup.
+  if (!cd.processName.length) {
+    cd.processName = fileInfo.path.lastPathComponent;
+  }
 
   NSError* csInfoError;
   if (!cd.certSHA256.length) {
@@ -626,6 +638,21 @@ static void UpdateCachedDecisionSigningInfo(
                              forRule:rule
                  withTransitiveRules:self.configurator.enableTransitiveRules
             andCELActivationCallback:activationCallback]) {
+      return cd;
+    }
+  } else {
+    // No exact rule matched. Consult Contains/Regex (fuzzy) rules, which match
+    // against the binary's raw identifiers (process name, bundle id, team id)
+    // rather than the hashed composite keys. Exact rules always take precedence,
+    // so this is only reached on an exact-match miss.
+    SNTRule* fuzzyRule = [self.ruleTable fuzzyExecutionRuleForTeamID:cd.teamID
+                                                           bundleID:cd.bundleIdentifier
+                                                        processName:cd.processName
+                                                     platformBinary:cd.platformBinary];
+    if (fuzzyRule && [self decision:cd
+                                          forRule:fuzzyRule
+                              withTransitiveRules:self.configurator.enableTransitiveRules
+                         andCELActivationCallback:activationCallback]) {
       return cd;
     }
   }
@@ -784,6 +811,14 @@ static void UpdateCachedDecisionSigningInfo(
   NSRegularExpression* re = [[SNTConfigurator configurator] blockedPathRegex];
   if ([re numberOfMatchesInString:fi.path options:0 range:NSMakeRange(0, fi.path.length)]) {
     return @"Blocked Path Regex";
+  }
+
+  // "Contains" match type for file paths: block if the path contains any of the
+  // configured substrings.
+  for (NSString* substring in [[SNTConfigurator configurator] blockedPathContains]) {
+    if (substring.length && [fi.path rangeOfString:substring].location != NSNotFound) {
+      return @"Blocked Path Contains";
+    }
   }
 
   if ([[SNTConfigurator configurator] enablePageZeroProtection] && fi.isMissingPageZero) {

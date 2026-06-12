@@ -66,6 +66,51 @@ typedef NS_ENUM(NSInteger, SNTRuleType) {
   // "platform:<CFBundleIdentifier>" for Apple platform binaries). CFBundleIdentifier
   // alone is attacker-controlled, so a TeamID prefix is required at insert time.
   SNTRuleTypeBundleID = 5000,
+  // ProcessName rules are keyed on "<TEAMID>:<process name>" (or
+  // "platform:<process name>" for Apple platform binaries), where the process
+  // name is the basename of the executing binary (equivalently CFBundleExecutable
+  // for app bundles). The process name alone is attacker-controlled (a binary can
+  // be renamed freely), so an authenticated TeamID prefix is required at insert
+  // time, mirroring BundleID rules.
+  //
+  // NOTE: ProcessName rules currently support only exact matching, like every
+  // other rule type. DME-1308 will add Contains/Regex match types on top of this
+  // identifier; that work introduces a separate match-type dimension rather than
+  // changing this enum.
+  SNTRuleTypeProcessName = 6000,
+};
+
+// How a rule's identifier is compared against a binary's identifier.
+//
+// Exact is the historical (and default) behavior: the identifier must match
+// byte-for-byte, and the lookup is a hashed equality query. Contains and Regex
+// are "fuzzy" match types evaluated by iterating the (small) set of fuzzy rules
+// and testing each against the binary's identifier.
+//
+// Only TeamID, BundleID, and ProcessName rules support Contains/Regex. Hash and
+// signature based rule types (CDHash, Binary, SigningID, Certificate) are always
+// Exact — a substring/regex of a hash is meaningless.
+//
+// Design note (intentional divergence). The App Blocking TDD proposed handling
+// Contains/Regex purely server-side by expanding patterns against the software
+// catalog into concrete Exact rules, so the device would only ever see Exact
+// rules. We instead evaluate Contains/Regex on-device because catalog expansion
+// can only block apps that exist in the catalog; it cannot catch an unsigned or
+// renamed binary that isn't catalogued — precisely the case an admin most wants
+// to block. On-device matching closes that gap. The trade-off is a larger fork
+// patch and matching work on the exec path (bounded; see SNTRule.mm). NOTE: the
+// Santa sync wire schema does not yet carry match_type, so until the external
+// protos are extended these rules can only be delivered via StaticRules in the
+// configuration profile or local santactl, not via the sync server.
+typedef NS_ENUM(NSInteger, SNTRuleMatchType) {
+  // Default. Existing rows in the database are read back as Exact.
+  SNTRuleMatchTypeExact = 0,
+  // The binary's identifier matches if it contains the rule's pattern as a
+  // substring (case-sensitive).
+  SNTRuleMatchTypeContains = 1,
+  // The binary's identifier matches if the rule's pattern (an ICU regular
+  // expression) matches anywhere within it.
+  SNTRuleMatchTypeRegex = 2,
 };
 
 typedef NS_ENUM(NSInteger, SNTRuleState) {
@@ -110,6 +155,7 @@ typedef NS_ENUM(uint64_t, SNTEventState) {
   SNTEventStateBlockCDHash = 1ULL << 23,
   SNTEventStateBlockCELFallback = 1ULL << 24,
   SNTEventStateBlockBundleID = 1ULL << 25,
+  SNTEventStateBlockProcessName = 1ULL << 26,
 
   // Bits 40-63 store allow decision types
   SNTEventStateAllowUnknown = 1ULL << 40,
@@ -129,6 +175,7 @@ typedef NS_ENUM(uint64_t, SNTEventState) {
   SNTEventStateAllowCELFallback = 1ULL << 54,
   SNTEventStateAllowPlatform = 1ULL << 55,
   SNTEventStateAllowBundleID = 1ULL << 56,
+  SNTEventStateAllowProcessName = 1ULL << 57,
 
   // Block and Allow masks
   SNTEventStateBlock = 0xFFFFFFULL << 16,

@@ -88,6 +88,7 @@ static SNTEventState BlockToAllowDecision(SNTEventState blockDecision) {
     case SNTEventStateBlockSigningID: return SNTEventStateAllowSigningID;
     case SNTEventStateBlockCDHash: return SNTEventStateAllowCDHash;
     case SNTEventStateBlockBundleID: return SNTEventStateAllowBundleID;
+    case SNTEventStateBlockProcessName: return SNTEventStateAllowProcessName;
     case SNTEventStateBlockCELFallback: return SNTEventStateAllowCELFallback;
     case SNTEventStateBlockLongPath: return SNTEventStateAllowUnknown;  // No direct equivalent
     default: return SNTEventStateAllowUnknown;
@@ -168,6 +169,8 @@ static SNTEventState BlockToAllowDecision(SNTEventState blockDecision) {
     case SNTEventStateAllowCDHash: eventTypeStr = kAllowCDHash; break;
     case SNTEventStateBlockBundleID: eventTypeStr = kBlockBundleID; break;
     case SNTEventStateAllowBundleID: eventTypeStr = kAllowBundleID; break;
+    case SNTEventStateBlockProcessName: eventTypeStr = kBlockProcessName; break;
+    case SNTEventStateAllowProcessName: eventTypeStr = kAllowProcessName; break;
     case SNTEventStateBlockScope: eventTypeStr = kBlockScope; break;
     case SNTEventStateAllowScope: eventTypeStr = kAllowScope; break;
     case SNTEventStateBlockUnknown: eventTypeStr = kBlockUnknown; break;
@@ -640,6 +643,7 @@ static SNTEventState BlockToAllowDecision(SNTEventState blockDecision) {
   SNTRule* newRule = [[SNTRule alloc] initWithIdentifier:ruleIdentifier
                                                    state:newRuleState
                                                     type:ruleType
+                                               matchType:SNTRuleMatchTypeExact
                                                customMsg:nil
                                                customURL:nil
                                                timestamp:[[NSDate now] timeIntervalSince1970]

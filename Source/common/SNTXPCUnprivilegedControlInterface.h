@@ -57,6 +57,14 @@ struct RuleCounts {
 - (void)databaseRulesHash:(void (^)(NSString* executionRulesHash,
                                     NSString* fileAccessRulesHash))reply;
 - (void)databaseRuleForIdentifiers:(SNTRuleIdentifiers*)identifiers reply:(void (^)(SNTRule*))reply;
+// Evaluates Contains/Regex rules against a binary's raw identifiers. Used by
+// santactl to report whether a fuzzy rule would match a given binary, since
+// fuzzy rules cannot be found via the exact databaseRuleForIdentifiers: lookup.
+- (void)databaseFuzzyRuleForTeamID:(NSString*)teamID
+                          bundleID:(NSString*)bundleID
+                       processName:(NSString*)processName
+                    platformBinary:(BOOL)platformBinary
+                             reply:(void (^)(SNTRule*))reply;
 - (void)staticDecisionForFilePath:(NSString*)filePath
                       identifiers:(SNTRuleIdentifiers*)identifiers
                             reply:(void (^)(SNTRule* rule, NSString* decision))reply;
